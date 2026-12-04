@@ -145,3 +145,45 @@ test('listIssues: queries open issues with every label and maps them, skipping P
   ]);
   assert.deepEqual(found, [{ number: 42, title: 'Approve stipends', nodeId: 'N42' }]);
 });
+
+test('readStatus: reads the card Status in the shape readStatusWithRetry expects', async () => {
+  const exec = fakeExec([JSON.stringify({ data: { node: { fieldValueByName: { name: 'Exported' } } } })]);
+  assert.deepEqual(await client(exec).readStatus({ itemId: 'PVTI_1' }), { node: { fieldValueByName: { name: 'Exported' } } });
+  const [args] = exec.calls;
+  assert.deepEqual(args.slice(0, 2), ['api', 'graphql']);
+  assert.match(args[3], /fieldValueByName\(name:"Status"\)\{\.\.\. on ProjectV2ItemFieldSingleSelectValue\{name\}\}/);
+  assert.deepEqual(args.slice(4), ['-f', 'itemId=PVTI_1']);
+});
+
+test('setTextField: writes a text value to the given field on the card', async () => {
+  const exec = fakeExec();
+  await client(exec).setTextField({ itemId: 'PVTI_1', fieldId: 'F_lfx', text: 'https://example.org/p' });
+  const [args] = exec.calls;
+  assert.match(args[3], /updateProjectV2ItemFieldValue\(input:\{projectId:\$projectId,itemId:\$itemId,fieldId:\$fieldId,value:\{text:\$text\}\}\)/);
+  assert.deepEqual(args.slice(4), ['-f', 'projectId=PVT_1', '-f', 'itemId=PVTI_1', '-f', 'fieldId=F_lfx', '-f', 'text=https://example.org/p']);
+});
+
+test('listComments: every page of an issue\'s comments, in the REST shape', async () => {
+  const pages = [
+    [{ id: 1, user: { login: 'a' }, body: 'one', created_at: 't1', extra: 'x' }],
+    [{ id: 2, user: { login: 'github-actions[bot]' }, body: 'two', created_at: 't2' }],
+  ];
+  const exec = fakeExec([JSON.stringify(pages)]);
+  assert.deepEqual(await client(exec).listComments({ number: 12 }), [
+    { id: 1, user: { login: 'a' }, body: 'one', created_at: 't1' },
+    { id: 2, user: { login: 'github-actions[bot]' }, body: 'two', created_at: 't2' },
+  ]);
+  assert.deepEqual(exec.calls[0], ['api', '--paginate', '--slurp', 'repos/o/r/issues/12/comments?per_page=100']);
+});
+
+test('listComments: a comment without a user (a deleted account) is kept with user null', async () => {
+  const exec = fakeExec([JSON.stringify([[{ id: 3, user: null, body: 'orphan', created_at: 't3' }]])]);
+  assert.deepEqual(await client(exec).listComments({ number: 12 }), [{ id: 3, user: null, body: 'orphan', created_at: 't3' }]);
+});
+
+test('postComment: posts the body as one argument and returns the comment id', async () => {
+  const exec = fakeExec([JSON.stringify({ id: 99, body: 'x' })]);
+  const body = '/lfx-url https://example.org/p; $(rm -rf /) `x`';
+  assert.deepEqual(await client(exec).postComment({ number: 12, body }), { id: 99 });
+  assert.deepEqual(exec.calls[0], ['api', 'repos/o/r/issues/12/comments', '-f', `body=${body}`]);
+});
