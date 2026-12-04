@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const {
   exportRepoProblems, uploadLedgerPath, knownProgramId, assessCreate, planCreate, renderCreatePlan,
   runCreate, renderCreateResult, recordProgram, githubWriteProblems, runRecord, renderRecordResult,
+  assessInvite, planInvite, renderInvitePlan,
 } = require('../lib/lfx-upload');
 const { record, TERM_CONFIG } = require('./fixtures/lfx-export');
 const { runManifestPath } = require('../lib/run-manifest');
@@ -601,4 +602,143 @@ test('recordProgram: a card with no status is left alone and says so', async () 
   const gh = recordGh({ comments: [[botRecord(ID_A)]], status: null });
   const r = await recordProgram(recordInputs({ gh }));
   assert.equal(r.card, 'left with no status');
+});
+
+// ── assessInvite: what `invite` would do for one program (reads only) ──
+const mentor = (lfid, name = lfid) => ({ name, github_handle: lfid, email: `${lfid}@example.org`, lfid, role: 'Co-mentor' });
+
+function inviteLfx({ program = { status: 'approved', raw: {} }, roster = [] } = {}) {
+  const calls = [];
+  return {
+    calls,
+    async getProgram(id) { calls.push(['getProgram', id]); return program; },
+    async memberLfids(id) { calls.push(['memberLfids', id]); return roster; },
+  };
+}
+
+function inviteInputs(overrides = {}) {
+  return {
+    record: record({ lfx_url: `https://mentorship.linuxfoundation.org/programs/${ID_A}`, mentors: [mentor('ada')] }),
+    comments: [], ledger: [], allowLfid: null, lfx: inviteLfx(), ...overrides,
+  };
+}
+
+test('assessInvite: a program with no known id is not created yet, and LFX is not asked', async () => {
+  const lfx = inviteLfx();
+  const a = await assessInvite(inviteInputs({ record: record(), lfx }));
+  assert.deepEqual(a, { issue: 12, action: 'not-created' });
+  assert.deepEqual(lfx.calls, []);
+});
+
+test('assessInvite: an id LFX does not know, or a program not approved yet', async () => {
+  const unknown = await assessInvite(inviteInputs({ lfx: inviteLfx({ program: null }) }));
+  assert.deepEqual(unknown, { issue: 12, action: 'unknown-on-lfx', id: ID_A });
+  const lfx = inviteLfx({ program: { status: 'pending', raw: {} } });
+  const pending = await assessInvite(inviteInputs({ lfx }));
+  assert.deepEqual(pending, { issue: 12, action: 'not-approved', id: ID_A, status: 'pending' });
+  assert.deepEqual(lfx.calls, [['getProgram', ID_A]]);
+});
+
+test('assessInvite: each mentor of an approved program gets a state', async () => {
+  const mentors = [mentor(' Ada '), mentor('bob'), mentor('carol'), mentor('dan'), mentor('not valid'), mentor('')];
+  const ledger = [
+    { type: 'created', issue: 12, id: ID_A },
+    { type: 'invite-intent', issue: 12, id: ID_A, lfid: 'carol' }, { type: 'invited', issue: 12, id: ID_A, lfid: 'carol' },
+    { type: 'invite-intent', issue: 12, id: ID_A, lfid: 'dan' },
+  ];
+  const lfx = inviteLfx({ roster: ['bob'] });
+  const a = await assessInvite(inviteInputs({ record: record({ lfx_url: null, mentors }), ledger, lfx }));
+  assert.equal(a.action, 'invite');
+  assert.deepEqual(a.mentors.map((m) => [m.lfid, m.state]), [
+    ['ada', 'invite'],
+    ['bob', 'member'],
+    ['carol', 'invited'],
+    ['dan', 'unclear'],
+    ['not valid', 'invalid lfid'],
+    ['', 'invalid lfid'],
+  ]);
+  assert.deepEqual(a.mentors[0], { name: ' Ada ', email: ' Ada @example.org', lfid: 'ada', state: 'invite' });
+  assert.deepEqual(lfx.calls, [['getProgram', ID_A], ['memberLfids', ID_A]]);
+});
+
+test('assessInvite: --allow-lfid limits who is invited; an unreadable roster is flagged', async () => {
+  const r = record({ mentors: [mentor('Nate-Double-U'), mentor('ada'), mentor('bad lfid')] });
+  const a = await assessInvite(inviteInputs({ record: { ...r, lfx_url: `https://mentorship.linuxfoundation.org/programs/${ID_A}` },
+    allowLfid: ['nate-double-u'], lfx: inviteLfx({ roster: null }) }));
+  assert.deepEqual(a.mentors.map((m) => [m.lfid, m.state]), [
+    ['nate-double-u', 'invite'],
+    ['ada', 'not on --allow-lfid'],
+    ['bad lfid', 'invalid lfid'],
+  ]);
+  assert.equal(a.rosterUnreadable, true);
+});
+
+// ── planInvite ──
+function invitePlanInputs(overrides = {}) {
+  const recorded = (r) => ({ ...r, lfx_url: `https://mentorship.linuxfoundation.org/programs/${ID_A}` });
+  return {
+    exportData: exportOf(recorded(record({ mentors: [mentor('nate-double-u')] })), second()),
+    env: DEV, only: null, gh: null, ledger: [], allowLfid: ['Nate-Double-U'], lfx: inviteLfx(), ...overrides,
+  };
+}
+
+test('planInvite: assesses every program, the allow-list lowercased', async () => {
+  const plan = await planInvite(invitePlanInputs());
+  assert.deepEqual(plan.problems, []);
+  assert.deepEqual(plan.assessments.map((a) => [a.issue, a.action]), [[12, 'invite'], [13, 'not-created']]);
+  assert.equal(plan.assessments[0].mentors[0].state, 'invite');
+});
+
+test('planInvite: outside production an --allow-lfid list is required', async () => {
+  const lfx = inviteLfx();
+  const plan = await planInvite(invitePlanInputs({ allowLfid: null, lfx }));
+  assert.deepEqual(plan, { problems: ['--env dev invites only listed LF usernames: pass --allow-lfid.'], assessments: [] });
+  assert.deepEqual(lfx.calls, []);
+});
+
+test('planInvite: when LFX knows none of the recorded programs, the run aborts as a wrong-environment sign', async () => {
+  const plan = await planInvite(invitePlanInputs({ lfx: inviteLfx({ program: null }) }));
+  assert.deepEqual(plan.problems, [
+    'LFX dev knows none of the recorded programs (#12). This export\'s ids are probably from another environment; nothing was done.',
+  ]);
+});
+
+test('planInvite: a foreign export or a bad --only aborts before any call', async () => {
+  const lfx = inviteLfx();
+  const foreign = await planInvite(invitePlanInputs({ exportData: exportOf(record({ issue_url: 'https://github.com/cncf/mentoring/issues/12' })), lfx }));
+  assert.match(foreign.problems[0], /another repository/);
+  const bad = await planInvite(invitePlanInputs({ only: [99], lfx }));
+  assert.match(bad.problems[0], /--only names issues that are not in this export: #99/);
+  assert.deepEqual(lfx.calls, []);
+});
+
+test('renderInvitePlan: every mentor shown with name, email and LF username, then a summary', () => {
+  const plan = { problems: [], assessments: [
+    { issue: 12, action: 'invite', id: ID_A, rosterUnreadable: true, mentors: [
+      { name: 'Ada Example', email: 'ada@example.org', lfid: 'ada', state: 'invite' },
+      { name: 'Bob', email: 'bob@example.org', lfid: 'bob', state: 'member' },
+      { name: 'Dan', email: 'dan@example.org', lfid: 'dan', state: 'unclear' },
+    ] },
+    { issue: 13, action: 'not-created' },
+    { issue: 14, action: 'not-approved', id: ID_B, status: 'pending' },
+    { issue: 15, action: 'unknown-on-lfx', id: ID_C },
+  ] };
+  assert.equal(renderInvitePlan(plan, { env: DEV, apply: false }), [
+    'LFX invite (dev), 4 programs:',
+    `  #12 approved    ${ID_A}`,
+    '               invite    ada  Ada Example <ada@example.org>',
+    '               member    bob  Bob <bob@example.org>',
+    '               unclear   dan  Dan <dan@example.org>  (an earlier run may have invited dan; check LFX, never retried here)',
+    '               roster unreadable: LFX membership could not be checked',
+    '  #13 not created yet',
+    `  #14 not approved ${ID_B} (LFX status: pending)`,
+    `  #15 unknown on LFX ${ID_C}`,
+    '1 to invite in 1 approved program; 1 not approved yet, 1 not created, 1 unknown on LFX.',
+    'Dry run: nothing was written. Re-run with --apply to invite.',
+  ].join('\n'));
+});
+
+test('renderInvitePlan: an aborted plan prints only its problems', () => {
+  assert.equal(renderInvitePlan({ problems: ['No.'], assessments: [] }, { env: DEV, apply: false }),
+    'LFX invite (dev) stopped before doing anything:\n  - No.');
 });

@@ -14,10 +14,11 @@
 const path = require('node:path');
 const { RUNS_DIR } = require('./run-manifest');
 const { parseRecordedLfxUrl, isProgramUrl, programUrlPrefixes } = require('./lfx-url');
-const { programIdFromUrl, programUrl } = require('./lfx-routes');
+const { programIdFromUrl, programUrl, isApproved } = require('./lfx-routes');
 const { buildProgram } = require('./lfx-program');
 const { readStatusWithRetry, shouldUploaderAdvance } = require('./board');
 const { getGlobalApprovers } = require('./approvers');
+const { lfidRe } = require('./validate');
 const { findProject } = require('./projects');
 const { resolveLogo } = require('./artwork');
 
@@ -334,7 +335,99 @@ function renderRecordResult(records) {
   }).join('\n');
 }
 
+// What `invite` would do for one program. Reads only. Mentors are invited only
+// once LFX itself reports the program approved; the board is never consulted.
+async function assessInvite({ record, comments, ledger, allowLfid, lfx }) {
+  const issue = record.issue_number;
+  const known = knownProgramId({ record, comments, ledger });
+  if (!known) return { issue, action: 'not-created' };
+  const { id } = known;
+  const program = await lfx.getProgram(id);
+  if (!program) return { issue, action: 'unknown-on-lfx', id };
+  if (!isApproved(program.status)) return { issue, action: 'not-approved', id, status: program.status };
+  const roster = await lfx.memberLfids(id);
+  const mentors = (record.mentors || []).map((m) => {
+    const lfid = String(m.lfid || '').trim().toLowerCase();
+    return { name: m.name, email: m.email, lfid, state: mentorState({ lfid, id, roster, ledger, allowLfid }) };
+  });
+  const assessment = { issue, action: 'invite', id, mentors };
+  if (roster === null) assessment.rosterUnreadable = true;
+  return assessment;
+}
+
+// One mentor's invite state. An invite whose intent line has no matching
+// "invited" line is never retried: the invitation may have gone out, and a
+// retry would email the mentor twice.
+// allowLfid (lowercased) limits invites to those usernames; null allows all.
+function mentorState({ lfid, id, roster, ledger, allowLfid }) {
+  if (!lfid || !lfidRe.test(lfid)) return 'invalid lfid';
+  if (allowLfid && !allowLfid.includes(lfid)) return 'not on --allow-lfid';
+  if ((roster || []).includes(lfid)) return 'member';
+  const lines = (ledger || []).filter((r) => r.id === id && r.lfid === lfid);
+  if (lines.some((r) => r.type === 'invited')) return 'invited';
+  if (lines.some((r) => r.type === 'invite-intent')) return 'unclear';
+  return 'invite';
+}
+
+// Assess every selected program for `invite`. Reads only. A non-empty
+// problems list means the run must not go ahead at all.
+async function planInvite({ exportData, env, only, gh, ledger, allowLfid, lfx }) {
+  const foreign = exportRepoProblems(exportData, env);
+  if (foreign.length) return { problems: foreign, assessments: [] };
+  const { programs, problems } = selectPrograms(exportData, only);
+  if (problems.length) return { problems, assessments: [] };
+  if (env.name !== 'prod' && !allowLfid) {
+    return { problems: [`--env ${env.name} invites only listed LF usernames: pass --allow-lfid.`], assessments: [] };
+  }
+  const allow = allowLfid ? allowLfid.map((l) => String(l).trim().toLowerCase()) : null;
+  const assessments = [];
+  for (const record of programs) {
+    const comments = gh ? await gh.listComments({ number: record.issue_number }) : null;
+    assessments.push(await assessInvite({ record, comments, ledger, allowLfid: allow, lfx }));
+  }
+  const unknown = assessments.filter((a) => a.action === 'unknown-on-lfx');
+  const found = assessments.filter((a) => a.action === 'invite' || a.action === 'not-approved');
+  if (unknown.length && !found.length) {
+    return { problems: [`LFX ${env.name} knows none of the recorded programs (${unknown.map((a) => `#${a.issue}`).join(', ')}). `
+      + "This export's ids are probably from another environment; nothing was done."], assessments };
+  }
+  return { problems: [], assessments };
+}
+
+// The invite plan as text. Every mentor is listed with name, email and LF
+// username so a wrong but well-formed username can be caught by eye.
+function renderInvitePlan(plan, { env, apply }) {
+  if (plan.problems.length) {
+    return [`LFX invite (${env.name}) stopped before doing anything:`, ...plan.problems.map((p) => `  - ${p}`)].join('\n');
+  }
+  const lines = [`LFX invite (${env.name}), ${plan.assessments.length} programs:`];
+  const count = { invites: 0, approved: 0, 'not-approved': 0, 'not-created': 0, 'unknown-on-lfx': 0 };
+  for (const a of plan.assessments) {
+    if (a.action === 'invite') {
+      count.approved += 1;
+      lines.push(`  #${a.issue} approved    ${a.id}`);
+      const width = Math.max(...a.mentors.map((m) => m.lfid.length));
+      for (const m of a.mentors) {
+        if (m.state === 'invite') count.invites += 1;
+        const note = m.state === 'unclear' ? `  (an earlier run may have invited ${m.lfid}; check LFX, never retried here)` : '';
+        lines.push(`${DETAIL}${m.state.padEnd(9)} ${m.lfid.padEnd(width)}  ${m.name} <${m.email}>${note}`);
+      }
+      if (a.rosterUnreadable) lines.push(`${DETAIL}roster unreadable: LFX membership could not be checked`);
+    } else {
+      count[a.action] += 1;
+      if (a.action === 'not-created') lines.push(`  #${a.issue} not created yet`);
+      if (a.action === 'not-approved') lines.push(`  #${a.issue} not approved ${a.id} (LFX status: ${a.status})`);
+      if (a.action === 'unknown-on-lfx') lines.push(`  #${a.issue} unknown on LFX ${a.id}`);
+    }
+  }
+  lines.push(`${count.invites} to invite in ${count.approved} approved program${count.approved === 1 ? '' : 's'}; `
+    + `${count['not-approved']} not approved yet, ${count['not-created']} not created, ${count['unknown-on-lfx']} unknown on LFX.`);
+  if (!apply) lines.push('Dry run: nothing was written. Re-run with --apply to invite.');
+  return lines.join('\n');
+}
+
 module.exports = {
   exportRepoProblems, uploadLedgerPath, knownProgramId, assessCreate, planCreate, renderCreatePlan,
   runCreate, renderCreateResult, recordProgram, githubWriteProblems, runRecord, renderRecordResult,
+  assessInvite, planInvite, renderInvitePlan,
 };
