@@ -58,12 +58,13 @@ function parseRecordedLfxUrl(comments) {
 //   'missing-url'  no URL argument was given
 //   'invalid-url'  the argument is not an LFX Mentorship program URL
 //
+// repo: the repository the command runs in (owner/name, GITHUB_REPOSITORY).
 // admins: lowercased global-approver handles (approvers.js getGlobalApprovers);
 // commenter is compared case-insensitively, matching /cncf-approve. closed is
 // the issue's closed state: a closed proposal is not being posted to LFX, so it
 // is rejected outright (no record, no file change, no board move) rather than
 // leaking its URL into the published term files.
-function lfxUrlDecision({ commenter, admins, currentLabels, arg, closed }) {
+function lfxUrlDecision({ repo, commenter, admins, currentLabels, arg, closed }) {
   const labels = currentLabels || [];
 
   if (!(admins || []).includes(String(commenter || '').toLowerCase())) {

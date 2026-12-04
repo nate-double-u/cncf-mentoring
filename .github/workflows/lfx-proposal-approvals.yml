@@ -457,6 +457,7 @@ jobs:
               }
 
               const decision = lfxUrlDecision({
+                repo: process.env.GITHUB_REPOSITORY,
                 commenter, admins, currentLabels, arg: commandArg,
                 closed: context.payload.issue.state === 'closed',
               });
