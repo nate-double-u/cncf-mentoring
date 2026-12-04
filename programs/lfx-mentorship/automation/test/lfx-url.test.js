@@ -160,6 +160,17 @@ test('lfxUrlDecision: anything that is not an exact LFX program URL is rejected'
   }
 });
 
+// Characterization (before extracting the UUID pattern): each UUID group must
+// have its exact length.
+test('lfxUrlDecision: a UUID with a wrong-length group is rejected', () => {
+  for (const id of ['005db8d-7efe-4433-9605-91d14174c72c', '005db8db-7efe-4433-9605-91d14174c72', '005db8db-7efe-44330-9605-91d14174c72c']) {
+    const arg = `https://mentorship.linuxfoundation.org/programs/${id}`;
+    assert.deepEqual(
+      lfxUrlDecision({ commenter: 'natedoubleu', admins, currentLabels: ['Exported'], arg }),
+      { ok: false, reason: 'invalid-url' }, arg);
+  }
+});
+
 // ── findExportedProgram: the "export merged to main" guard (§4.3.5, option C) ──
 test('findExportedProgram: returns the matching program by issue number', () => {
   const data = { programs: [{ issue_number: 114, cncf_project: 'A' }, { issue_number: 115, cncf_project: 'B' }] };

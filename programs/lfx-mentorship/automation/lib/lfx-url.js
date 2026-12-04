@@ -11,6 +11,10 @@
 const BOT_LOGIN = 'github-actions[bot]';
 const RECORD_RE = /LFX URL recorded from @[A-Za-z0-9-]+:\s*(\S+)/g;
 
+// The program id: a UUID, any hex case. Shared with the uploader
+// (lib/lfx-routes.js), which builds and parses the same program ids.
+const UUID_PATTERN = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
+
 // The accepted shapes of an LFX Mentorship program URL. There are two:
 // the legacy site, https://mentorship.lfx.linuxfoundation.org/project/<uuid>
 // (every URL recorded in previous terms), and the new site it moved to in
@@ -18,8 +22,9 @@ const RECORD_RE = /LFX URL recorded from @[A-Za-z0-9-]+:\s*(\S+)/g;
 // program UUID is the same on both. Anything else (the bare host, other LFX
 // products, a mistyped id) is not a program URL. If LFX ever changes this
 // shape again, update this one pattern.
-const LFX_PROGRAM_URL_RE =
-  /^https:\/\/(?:mentorship\.lfx\.linuxfoundation\.org\/project|mentorship\.linuxfoundation\.org\/programs)\/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+const LFX_PROGRAM_URL_RE = new RegExp(
+  `^https://(?:mentorship\\.lfx\\.linuxfoundation\\.org/project|mentorship\\.linuxfoundation\\.org/programs)/${UUID_PATTERN}$`,
+);
 
 // The canonical recorded-URL comment body. A leading '@' on the user is
 // normalized away so the phrasing is stable.
@@ -373,4 +378,5 @@ module.exports = {
   populateRecordedUrls, upsertLfxUrlBlock, stripLfxUrlBlock,
   exportChangeLabel, renderExportChangeBody, exportInclusionComment,
   LFX_PROGRAM_URL_RE,
+  UUID_PATTERN,
 };
