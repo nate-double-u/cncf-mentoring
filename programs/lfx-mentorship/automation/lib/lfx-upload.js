@@ -508,8 +508,80 @@ function renderInviteResult({ stopped, outcomes }) {
   return lines.join('\n');
 }
 
+// Mentor states that count as on the program for the Mentors added column.
+const ON_PROGRAM = new Set(['member', 'invited']);
+
+// Where `sync` would put one program's card, from live LFX state. Reads only.
+// Builds on assessInvite with no allow-list, so every mentor counts.
+async function assessSync({ record, comments, ledger, lfx }) {
+  const a = await assessInvite({ record, comments, ledger, allowLfid: null, lfx });
+  const recordedUrl = parseRecordedLfxUrl(comments || []);
+  if (a.action === 'not-created') return a;
+  let target = null;
+  if (a.action === 'not-approved') target = POSTED;
+  if (a.action === 'invite') target = a.mentors.every((x) => ON_PROGRAM.has(x.state)) ? MENTORS_ADDED : APPROVED;
+  return { ...a, recordedUrl, target };
+}
+
+// Assess every selected program for `sync`. Reads only.
+async function planSync({ exportData, env, only, gh, ledger, lfx }) {
+  const { programs, problems } = selectRun(exportData, env, only);
+  if (problems.length) return { problems, assessments: [] };
+  const assessments = [];
+  for (const record of programs) {
+    const comments = gh ? await gh.listComments({ number: record.issue_number }) : null;
+    assessments.push(await assessSync({ record, comments, ledger, lfx }));
+  }
+  return { problems: wrongEnvironmentProblems(assessments, env), assessments };
+}
+
+// sync --apply: the GitHub side only, nothing on LFX. For each program LFX
+// knows: record its URL if the issue lacks it (recordProgram, which also
+// brings the card to Posted to LFX), then move the card on to its target. The
+// card is left alone when the issue records a different URL or the bot has not
+// confirmed the record; where nothing can be recorded yet (no site URL), it
+// still follows LFX.
+async function runSync(plan, { env, gh, board, sleep, waitTries, waitMs }) {
+  const results = [];
+  for (const a of plan.assessments) {
+    if (!a.target) continue;
+    const { issue, id } = a;
+    const rec = await recordProgram({ issue, id, env, gh, board, sleep, waitTries, waitMs });
+    const confirmed = rec.recorded === 'posted' || rec.recorded === 'already' || (rec.recorded === 'no' && !a.recordedUrl);
+    const card = confirmed
+      ? (await updateCard({ issue, url: null, target: a.target, gh, board, sleep })).card
+      : "left alone: the issue's LFX URL is not confirmed";
+    results.push({ issue, id, record: rec, card });
+  }
+  return results;
+}
+
+// The sync plan as a status table.
+function renderSyncPlan(plan, { env, apply }) {
+  if (plan.problems.length) {
+    return [`LFX sync (${env.name}) stopped before doing anything:`, ...plan.problems.map((p) => `  - ${p}`)].join('\n');
+  }
+  const lines = [`LFX sync (${env.name}), ${plan.assessments.length} programs:`];
+  for (const a of plan.assessments) {
+    if (a.action === 'not-created') { lines.push(`  #${a.issue} not created yet`); continue; }
+    if (a.action === 'unknown-on-lfx') { lines.push(`  #${a.issue} unknown on LFX ${a.id}`); continue; }
+    const lfx = a.action === 'invite'
+      ? `LFX approved, mentors ${a.mentors.filter((x) => ON_PROGRAM.has(x.state)).length}/${a.mentors.length} on the program`
+      : `LFX ${a.status}`;
+    lines.push(`  #${a.issue} ${a.id}  ${lfx}; URL ${a.recordedUrl ? 'recorded' : 'not recorded'}; card -> ${a.target}`);
+  }
+  if (!apply) lines.push('Dry run: nothing was written. Re-run with --apply to update GitHub.');
+  return lines.join('\n');
+}
+
+// What a sync --apply run did, as text.
+function renderSyncResult(results) {
+  return results.map((r) => `${renderRecordResult([r.record])}\n${DETAIL}card ${r.card}`).join('\n');
+}
+
 module.exports = {
   exportRepoProblems, uploadLedgerPath, knownProgramId, assessCreate, planCreate, renderCreatePlan,
   runCreate, renderCreateResult, recordProgram, githubWriteProblems, runRecord, renderRecordResult,
   assessInvite, planInvite, renderInvitePlan, runInvite, renderInviteResult,
+  assessSync, planSync, runSync, renderSyncPlan, renderSyncResult,
 };

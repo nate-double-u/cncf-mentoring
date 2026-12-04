@@ -6,6 +6,7 @@ const {
   exportRepoProblems, uploadLedgerPath, knownProgramId, assessCreate, planCreate, renderCreatePlan,
   runCreate, renderCreateResult, recordProgram, githubWriteProblems, runRecord, renderRecordResult,
   assessInvite, planInvite, renderInvitePlan, runInvite, renderInviteResult,
+  assessSync, planSync, runSync, renderSyncPlan, renderSyncResult,
 } = require('../lib/lfx-upload');
 const { LfxHttpError } = require('../lib/lfx-client');
 const { record, TERM_CONFIG } = require('./fixtures/lfx-export');
@@ -857,5 +858,108 @@ test('renderInviteResult: per program, each invite and the card; where a run sto
   assert.equal(renderInviteResult({ stopped: { issue: 14, lfid: 'cy', error: 'HTTP 503' }, outcomes: [] }), [
     'Stopped at #14 while inviting cy: HTTP 503',
     'An invitation to cy may or may not have gone out. The next run lists cy as unclear and never retries it; check LFX. Nothing after it was attempted.',
+  ].join('\n'));
+});
+
+// ── assessSync: where each card should be, from live LFX state ──
+test('assessSync: the target column follows LFX status and the mentors', async () => {
+  const sync = async ({ program, roster, mentors, comments = [] }) => assessSync(inviteInputs({
+    record: record({ lfx_url: `https://mentorship.linuxfoundation.org/programs/${ID_A}`, mentors }),
+    comments, lfx: inviteLfx({ program, roster }),
+  }));
+  const pending = await sync({ program: { status: 'pending', raw: {} }, mentors: [mentor('ada')] });
+  assert.deepEqual(pending, { issue: 12, action: 'not-approved', id: ID_A, status: 'pending', recordedUrl: '', target: 'Posted to LFX' });
+  const partly = await sync({ program: { status: 'approved', raw: {} }, roster: ['ada'], mentors: [mentor('ada'), mentor('bob')] });
+  assert.equal(partly.target, 'LFX Approved');
+  const all = await sync({ program: { status: 'approved', raw: {} }, roster: ['ada', 'bob'], mentors: [mentor('ada'), mentor('bob')], comments: [botRecord(ID_A)] });
+  assert.equal(all.target, 'Mentors added');
+  assert.equal(all.recordedUrl, URL_A);
+  const none = await sync({ program: null, mentors: [] });
+  assert.deepEqual(none, { issue: 12, action: 'unknown-on-lfx', id: ID_A, recordedUrl: '', target: null });
+});
+
+test('planSync: assesses every program, reading comments; no allow-list needed', async () => {
+  const gh = fakeGh({ 12: [botRecord(ID_A)] });
+  const plan = await planSync({ ...invitePlanInputs({ gh }), allowLfid: undefined });
+  assert.deepEqual(plan.problems, []);
+  assert.deepEqual(plan.assessments.map((a) => [a.issue, a.action, a.target ?? null]), [[12, 'invite', 'LFX Approved'], [13, 'not-created', null]]);
+  assert.deepEqual(gh.calls, [['listComments', 12], ['listComments', 13]]);
+});
+
+test('planSync: the same run checks as the other commands', async () => {
+  const unknown = await planSync(invitePlanInputs({ lfx: inviteLfx({ program: null }) }));
+  assert.match(unknown.problems[0], /knows none of the recorded programs \(#12\)/);
+  const foreign = await planSync(invitePlanInputs({ exportData: exportOf(record({ issue_url: 'https://github.com/cncf/mentoring/issues/12' })) }));
+  assert.match(foreign.problems[0], /another repository/);
+});
+
+// ── runSync ──
+const syncItem = (overrides = {}) => ({ issue: 12, action: 'invite', id: ID_A, recordedUrl: '', target: 'LFX Approved', mentors: [], ...overrides });
+const statuses = (gh) => gh.calls.filter((c) => c[0] === 'setFields').map((c) => c[2]);
+
+test('runSync: records a missing URL, then moves the card on to its target', async () => {
+  const gh = recordGh({ comments: [[], [botRecord(ID_A)]], status: 'Exported' });
+  const result = await runSync({ problems: [], assessments: [syncItem()] }, { env: PROD_SITE, gh, board: BOARD, sleep: noSleep });
+  assert.equal(result[0].record.recorded, 'posted');
+  assert.equal(result[0].card, 'moved to LFX Approved');
+  assert.deepEqual(gh.calls.filter((c) => c[0] === 'postComment'), [['postComment', 12, `/lfx-url ${URL_A}`]]);
+  assert.deepEqual(statuses(gh), ['Posted to LFX', 'LFX Approved']);
+});
+
+test('runSync: where nothing can be recorded yet (dev), the card still follows LFX', async () => {
+  const gh = recordGh({ status: 'Exported' });
+  const result = await runSync({ problems: [], assessments: [syncItem({ target: 'Posted to LFX', action: 'not-approved' })] },
+    { env: DEV_NO_SITE, gh, board: BOARD, sleep: noSleep });
+  assert.equal(result[0].record.recorded, 'no');
+  assert.equal(result[0].card, 'moved to Posted to LFX');
+  assert.equal(gh.calls.filter((c) => c[0] === 'postComment').length, 0);
+});
+
+test('runSync: a conflicting record or a missing bot record leaves the card alone', async () => {
+  const conflicting = recordGh({ comments: [[botRecord(ID_B)]] });
+  const r1 = await runSync({ problems: [], assessments: [syncItem({ recordedUrl: `https://mentorship.linuxfoundation.org/programs/${ID_B}` })] },
+    { env: PROD_SITE, gh: conflicting, board: BOARD, sleep: noSleep });
+  assert.equal(r1[0].card, 'left alone: the issue\'s LFX URL is not confirmed');
+  assert.deepEqual(statuses(conflicting), []);
+  const silent = recordGh({ comments: [[]] });
+  const r2 = await runSync({ problems: [], assessments: [syncItem()] }, { env: PROD_SITE, gh: silent, board: BOARD, sleep: noSleep, waitTries: 2 });
+  assert.equal(r2[0].record.recorded, 'posted, no bot record yet');
+  assert.deepEqual(statuses(silent), []);
+});
+
+test('runSync: programs without an id, or unknown on LFX, are skipped', async () => {
+  const gh = recordGh();
+  const result = await runSync({ problems: [], assessments: [
+    { issue: 12, action: 'not-created' }, { issue: 13, action: 'unknown-on-lfx', id: ID_A, recordedUrl: '', target: null },
+  ] }, { env: PROD_SITE, gh, board: BOARD, sleep: noSleep });
+  assert.deepEqual(result, []);
+  assert.deepEqual(gh.calls, []);
+});
+
+test('renderSyncPlan: a status line per program', () => {
+  const plan = { problems: [], assessments: [
+    syncItem({ recordedUrl: URL_A, mentors: [m('ada', 'member'), m('bob', 'invite')] }),
+    syncItem({ issue: 13, id: ID_B, action: 'not-approved', status: 'pending', target: 'Posted to LFX' }),
+    { issue: 14, action: 'not-created' },
+    { issue: 15, action: 'unknown-on-lfx', id: ID_C, recordedUrl: '', target: null },
+  ] };
+  assert.equal(renderSyncPlan(plan, { env: DEV, apply: false }), [
+    'LFX sync (dev), 4 programs:',
+    `  #12 ${ID_A}  LFX approved, mentors 1/2 on the program; URL recorded; card -> LFX Approved`,
+    `  #13 ${ID_B}  LFX pending; URL not recorded; card -> Posted to LFX`,
+    '  #14 not created yet',
+    `  #15 unknown on LFX ${ID_C}`,
+    'Dry run: nothing was written. Re-run with --apply to update GitHub.',
+  ].join('\n'));
+  assert.equal(renderSyncPlan({ problems: ['No.'], assessments: [] }, { env: DEV, apply: false }),
+    'LFX sync (dev) stopped before doing anything:\n  - No.');
+});
+
+test('renderSyncResult: each record line, then the card', () => {
+  const results = [{ issue: 12, id: ID_A, card: 'moved to LFX Approved',
+    record: { issue: 12, id: ID_A, url: URL_A, recorded: 'already', card: 'left in Posted to LFX', field: 'set' } }];
+  assert.equal(renderSyncResult(results), [
+    `  #12 already recorded ${URL_A}; card left in Posted to LFX; LFX URL field set`,
+    '               card moved to LFX Approved',
   ].join('\n'));
 });
