@@ -396,13 +396,17 @@ async function planInvite({ exportData, env, only, gh, ledger, allowLfid, lfx })
     const comments = gh ? await gh.listComments({ number: record.issue_number }) : null;
     assessments.push(await assessInvite({ record, comments, ledger, allowLfid: allow, lfx }));
   }
+  return { problems: wrongEnvironmentProblems(assessments, env), assessments };
+}
+
+// When LFX knows none of the programs this export records, the ids almost
+// certainly belong to another environment: stop rather than act on any.
+function wrongEnvironmentProblems(assessments, env) {
   const unknown = assessments.filter((a) => a.action === 'unknown-on-lfx');
   const found = assessments.filter((a) => a.action === 'invite' || a.action === 'not-approved');
-  if (unknown.length && !found.length) {
-    return { problems: [`LFX ${env.name} knows none of the recorded programs (${unknown.map((a) => `#${a.issue}`).join(', ')}). `
-      + "This export's ids are probably from another environment; nothing was done."], assessments };
-  }
-  return { problems: [], assessments };
+  if (!unknown.length || found.length) return [];
+  return [`LFX ${env.name} knows none of the recorded programs (${unknown.map((a) => `#${a.issue}`).join(', ')}). `
+    + "This export's ids are probably from another environment; nothing was done."];
 }
 
 // The invite plan as text. Every mentor is listed with name, email and LF
