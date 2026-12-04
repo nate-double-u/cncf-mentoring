@@ -37,21 +37,41 @@ function standardPrerequisites() {
 const TOGGLE_KEYS = ['resume', 'cover_letter', 'school_enrollment', 'participation_permission', 'coding_challenge'];
 
 // The LFX wording for each standard toggle, as the LFX uploader sends it:
-// { name, description, requireFile } (name <= 20, description <= 500). No
-// source has this copy yet; it is read off an existing program on LFX dev and
-// approved before use. Until a slot is filled, lib/lfx-program.js reports a
-// problem for any program that checks that toggle, so nothing is guessed.
+// { name, description, requireFile }. The LFX API has no default text (the
+// LFX website fills its own in, from lfx-self-serve
+// mentorship-enroll.constants.ts), so the uploader sends these. They are the
+// website's texts, approved 2026-12-04; Cover Letter's topics are written out
+// because the website stores only its first line. The coding challenge's URL is
+// appended by lib/lfx-program.js. School Enrollment and Participation have no
+// wording on purpose: CNCF does not use them, so a program that checks either is
+// reported as a problem instead of being sent.
 const TOGGLE_COPY = Object.freeze({
-  resume: null,
-  cover_letter: null,
+  resume: Object.freeze({
+    name: 'Resume',
+    description: 'Upload the most recent version of your resume.',
+    requireFile: true,
+  }),
+  cover_letter: Object.freeze({
+    name: 'Cover Letter',
+    description: 'A letter to the program covering the following topics:\n\n'
+      + '- How did you find out about our mentorship program?\n'
+      + '- Why are you interested in this program?\n'
+      + '- What experience and knowledge/skills do you have that are applicable to this program?\n'
+      + '- What do you hope to get out of this mentorship experience?',
+    requireFile: true,
+  }),
   school_enrollment: null,
   participation_permission: null,
-  coding_challenge: null,
+  coding_challenge: Object.freeze({
+    name: 'Coding Challenge',
+    description: 'Complete a code challenge',
+    requireFile: false,
+  }),
 });
 
-// Whether LFX marks the LFC102 course (INCLUSIVE_COMMUNITY) as required.
-// Undecided (null) until it is settled from the LFX dev probe; lib/lfx-program.js
-// reports a problem for any program carrying the course while it is null.
-const LFC102_REQUIRED = null;
+// Sent as the LFC102 course's `required`. LFX silently skips any prerequisite
+// not sent with required: true, so this must stay true. On LFX the course is a
+// prerequisite with a file upload: the certificate PDF the course generates.
+const LFC102_REQUIRED = true;
 
 module.exports = { INCLUSIVE_COMMUNITY, standardPrerequisites, TOGGLE_KEYS, TOGGLE_COPY, LFC102_REQUIRED };

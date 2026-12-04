@@ -74,6 +74,36 @@ test('TOGGLE_COPY: callers cannot change the shared wording', () => {
   }
 });
 
-test('LFC102_REQUIRED: undecided (null) or a boolean', () => {
-  assert.ok(LFC102_REQUIRED === null || typeof LFC102_REQUIRED === 'boolean');
+// The standard toggle wording Nate approved on 2026-12-04: the LFX website's own
+// texts (lfx-self-serve mentorship-enroll.constants.ts), with the Cover Letter
+// topics written out, since the website stores only its first line. Verbatim on
+// purpose: mentee applicants read these on every program.
+test('TOGGLE_COPY: the approved wording, and no wording for the toggles CNCF does not use', () => {
+  assert.deepEqual(TOGGLE_COPY.resume, {
+    name: 'Resume',
+    description: 'Upload the most recent version of your resume.',
+    requireFile: true,
+  });
+  assert.deepEqual(TOGGLE_COPY.cover_letter, {
+    name: 'Cover Letter',
+    description: 'A letter to the program covering the following topics:\n\n'
+      + '- How did you find out about our mentorship program?\n'
+      + '- Why are you interested in this program?\n'
+      + '- What experience and knowledge/skills do you have that are applicable to this program?\n'
+      + '- What do you hope to get out of this mentorship experience?',
+    requireFile: true,
+  });
+  assert.deepEqual(TOGGLE_COPY.coding_challenge, {
+    name: 'Coding Challenge',
+    description: 'Complete a code challenge',
+    requireFile: false,
+  });
+  assert.equal(TOGGLE_COPY.school_enrollment, null);
+  assert.equal(TOGGLE_COPY.participation_permission, null);
+});
+
+// LFX skips any prerequisite not sent with required: true, silently (the
+// mentorship API's program create, confirmed by the LFX developer on prod).
+test('LFC102_REQUIRED: true, or LFX would silently drop the course', () => {
+  assert.equal(LFC102_REQUIRED, true);
 });
