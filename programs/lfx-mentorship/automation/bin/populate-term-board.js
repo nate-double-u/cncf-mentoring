@@ -18,7 +18,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFile } = require('node:child_process');
+const { runCommand } = require('../lib/exec');
 const { validateConfig, parseConfig } = require('../lib/config');
 const { termIdentity } = require('../lib/term');
 const { parseIssues, buildIssuePlan } = require('../lib/term-issues');
@@ -57,15 +57,7 @@ function loadConfig(configPath) {
   return parseConfig(fs.readFileSync(abs, 'utf8'), path.extname(abs));
 }
 
-// Spawn `gh` with an argv array (no shell) and resolve its stdout.
-function ghExec(args) {
-  return new Promise((resolve, reject) => {
-    execFile('gh', args, { maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
-      if (err) reject(new Error(`gh ${args.join(' ')}\n${stderr || err.message}`));
-      else resolve(stdout);
-    });
-  });
-}
+const ghExec = (args) => runCommand('gh', args);
 
 // Resolve the board node id + required field ids from the config's project URL.
 async function resolveBoard(projectUrl, exec) {

@@ -1,6 +1,9 @@
 'use strict';
 
-// gh-backed implementation of the populateTerm client interface. The only impure
+// gh-backed GitHub client for the local tools: the populateTerm client interface,
+// plus the card status, text field and issue comment calls the LFX uploader
+// uses (bin/lfx-upload.js). Comment bodies go through `-f` (a raw string, so a
+// leading '@' is never read as a file). The only impure
 // seam is `exec(argsArray) -> stdout string` (injected), so the unit tests assert
 // the exact `gh` calls with a fake, and the bin spawns the real `gh`. Arguments
 // are passed as an array (never a shell string), so issue titles and labels can
@@ -14,6 +17,10 @@ const SET_SELECT =
   'mutation($projectId:ID!,$itemId:ID!,$fieldId:ID!,$optionId:String!){updateProjectV2ItemFieldValue(input:{projectId:$projectId,itemId:$itemId,fieldId:$fieldId,value:{singleSelectOptionId:$optionId}}){projectV2Item{id}}}';
 const SET_DATE =
   'mutation($projectId:ID!,$itemId:ID!,$fieldId:ID!,$date:Date!){updateProjectV2ItemFieldValue(input:{projectId:$projectId,itemId:$itemId,fieldId:$fieldId,value:{date:$date}}){projectV2Item{id}}}';
+const SET_TEXT =
+  'mutation($projectId:ID!,$itemId:ID!,$fieldId:ID!,$text:String!){updateProjectV2ItemFieldValue(input:{projectId:$projectId,itemId:$itemId,fieldId:$fieldId,value:{text:$text}}){projectV2Item{id}}}';
+const READ_STATUS =
+  'query($itemId:ID!){node(id:$itemId){... on ProjectV2Item{fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}}}}';
 
 function createGhClient({ repo, projectId, fields, exec }) {
   // Run a GraphQL query with string variables (all our ids/dates are strings).
@@ -78,6 +85,31 @@ function createGhClient({ repo, projectId, fields, exec }) {
     async getSubIssues({ parentNumber }) {
       const subs = JSON.parse(await exec(['api', `repos/${repo}/issues/${parentNumber}/sub_issues`]));
       return subs.map((s) => s.id);
+    },
+
+    // The GraphQL data in the shape lib/board.js readStatusWithRetry reads.
+    async readStatus({ itemId }) {
+      return JSON.parse(await gql(READ_STATUS, { itemId })).data;
+    },
+
+    // Chronological, in the REST shape lib/lfx-url.js parseRecordedLfxUrl reads.
+    async listComments({ number }) {
+      const pages = JSON.parse(await exec(['api', '--paginate', '--slurp', `repos/${repo}/issues/${number}/comments?per_page=100`]));
+      return pages.flat().map((c) => ({
+        id: c.id,
+        user: c.user ? { login: c.user.login } : null,
+        body: c.body,
+        created_at: c.created_at,
+      }));
+    },
+
+    async postComment({ number, body }) {
+      const comment = JSON.parse(await exec(['api', `repos/${repo}/issues/${number}/comments`, '-f', `body=${body}`]));
+      return { id: comment.id };
+    },
+
+    async setTextField({ itemId, fieldId, text }) {
+      await gql(SET_TEXT, { projectId, itemId, fieldId, text });
     },
 
     async setFields({ itemId, status, start, due }) {

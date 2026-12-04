@@ -1,0 +1,153 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const routes = require('../lib/lfx-routes');
+
+test('getEnvironment: dev is bound to the dev fork, the dev IdP and the dev API', () => {
+  const dev = routes.getEnvironment('dev');
+  assert.equal(dev.repo, 'nate-double-u/cncf-mentoring');
+  assert.equal(dev.lfxEnvironment, 'development');
+  assert.deepEqual(dev.storeArgs, ['--insecure-storage']);
+  assert.equal(dev.issuer, 'https://linuxfoundation-dev.auth0.com/');
+  assert.equal(dev.audience, 'https://lfx-api.dev.v2.cluster.linuxfound.info/');
+  assert.equal(dev.apiBase, 'https://lfx-api.dev.v2.cluster.linuxfound.info');
+});
+
+test('getEnvironment: prod is bound to cncf/mentoring, the prod IdP and the prod API', () => {
+  const prod = routes.getEnvironment('prod');
+  assert.equal(prod.repo, 'cncf/mentoring');
+  assert.equal(prod.lfxEnvironment, 'production');
+  assert.deepEqual(prod.storeArgs, []);
+  assert.equal(prod.issuer, 'https://sso.linuxfoundation.org/');
+  assert.equal(prod.audience, 'https://lfx-api.v2.cluster.lfx.dev/');
+  assert.equal(prod.apiBase, 'https://lfx-api.v2.cluster.lfx.dev');
+});
+
+test('getEnvironment: an unknown name is rejected with the accepted names', () => {
+  assert.throws(() => routes.getEnvironment('production'), /Unknown --env "production" \(want one of: dev, prod\)/);
+  assert.throws(() => routes.getEnvironment(undefined), /Unknown --env/);
+});
+
+// LOCKED: regression for prod safety (production writes stay off until deliberately enabled, 2026-12-04).
+test('ENVIRONMENTS: production writes are disabled; dev writes are enabled', () => {
+  assert.equal(routes.getEnvironment('prod').writesEnabled, false);
+  assert.equal(routes.getEnvironment('dev').writesEnabled, true);
+});
+
+const ID = '005db8db-7efe-4433-9605-91d14174c72c';
+
+test('paths: project lookup by slug uses the query service with an encoded filter', () => {
+  assert.equal(routes.paths.projectBySlug('k8s'), '/query/resources?v=1&type=project&filters_all=slug%3Ak8s&page_size=10');
+});
+
+test('paths: name availability encodes the program name', () => {
+  assert.equal(
+    routes.paths.nameAvailability('CNCF - Foo: A & B (2027 Term 1)'),
+    '/mentorship/v1/programs/name-availability?name=CNCF%20-%20Foo%3A%20A%20%26%20B%20(2027%20Term%201)',
+  );
+});
+
+test('paths: mentorship program routes', () => {
+  assert.equal(routes.paths.me(), '/mentorship/v1/me');
+  assert.equal(routes.paths.createProgram(), '/mentorship/v1/programs');
+  assert.equal(routes.paths.program(ID), `/mentorship/v1/programs/${ID}`);
+  assert.equal(routes.paths.logoUpload(ID), `/mentorship/v1/programs/${ID}/logo-upload`);
+  assert.equal(routes.paths.members(ID), `/mentorship/v1/programs/${ID}/members`);
+});
+
+test('paths: a program route refuses anything that is not a program id', () => {
+  for (const bad of ['', 'abc', `${ID}/../x`, `../${ID}`, undefined]) {
+    assert.throws(() => routes.paths.program(bad), /Not an LFX program id/, String(bad));
+  }
+});
+
+test('inviteBody: invites an LF username as a mentor', () => {
+  assert.deepEqual(routes.inviteBody('jdoe'), { lfid: 'jdoe', member_type: 'mentor' });
+});
+
+// Query service shape observed on LFX dev (2026-12-04): resources[].id is
+// "project:<uid>"; the LFX platform dev's example reads resources[].data.uid.
+test('pickProjectUids: prefers data.uid', () => {
+  assert.deepEqual(routes.pickProjectUids({ resources: [{ id: 'project:other', data: { uid: 'u-1', slug: 'x' } }] }), ['u-1']);
+});
+
+test('pickProjectUids: falls back to the uid inside "project:<uid>"', () => {
+  assert.deepEqual(routes.pickProjectUids({ resources: [{ id: 'project:d9431bb9-b0a8-47ff-a3bc-30a2a989572c', data: { slug: 'cncf' } }] }),
+    ['d9431bb9-b0a8-47ff-a3bc-30a2a989572c']);
+});
+
+test('pickProjectUids: returns every match, and [] for none or an unexpected shape', () => {
+  assert.deepEqual(routes.pickProjectUids({ resources: [{ data: { uid: 'a' } }, { data: { uid: 'b' } }] }), ['a', 'b']);
+  assert.deepEqual(routes.pickProjectUids({ resources: [] }), []);
+  assert.deepEqual(routes.pickProjectUids(null), []);
+  assert.deepEqual(routes.pickProjectUids({ resources: [{ id: 'committee:x' }] }), []);
+});
+
+// UNCONFIRMED shapes (from the LFX platform dev's examples), settled by the Stage A probe.
+test('pickNameAvailable: reads a boolean "available", else null', () => {
+  assert.equal(routes.pickNameAvailable({ available: true }), true);
+  assert.equal(routes.pickNameAvailable({ available: false }), false);
+  assert.equal(routes.pickNameAvailable({ available: 'yes' }), null);
+  assert.equal(routes.pickNameAvailable({}), null);
+  assert.equal(routes.pickNameAvailable(null), null);
+});
+
+test('pickProgramId: reads "id" only when it is a program id', () => {
+  assert.equal(routes.pickProgramId({ id: ID, status: 'pending' }), ID);
+  assert.equal(routes.pickProgramId({ id: 'not-an-id' }), null);
+  assert.equal(routes.pickProgramId({}), null);
+});
+
+test('pickProgramStatus / isApproved: status is lowercased; only "approved" counts as approved', () => {
+  assert.equal(routes.pickProgramStatus({ status: 'Pending' }), 'pending');
+  assert.equal(routes.pickProgramStatus({}), null);
+  assert.equal(routes.isApproved('approved'), true);
+  assert.equal(routes.isApproved('pending'), false);
+  assert.equal(routes.isApproved(null), false);
+});
+
+// List endpoints observed on LFX dev return { data: [...], meta }.
+test('pickMemberLfids: lowercased lfids from { data: [...] }, else null', () => {
+  assert.deepEqual(routes.pickMemberLfids({ data: [{ lfid: 'JDoe' }, { lfid: 'sam' }, {}], meta: {} }), ['jdoe', 'sam']);
+  assert.equal(routes.pickMemberLfids({}), null);
+  assert.equal(routes.pickMemberLfids(null), null);
+});
+
+const { isProgramUrl, programUrlPrefixes } = require('../lib/lfx-url');
+
+test('programUrl: a prod program URL is one /lfx-url accepts', () => {
+  const url = routes.programUrl(routes.getEnvironment('prod'), ID);
+  assert.equal(url, `https://mentorship.linuxfoundation.org/programs/${ID}`);
+  assert.ok(isProgramUrl(programUrlPrefixes('cncf/mentoring'), url));
+});
+
+test('programUrl: every environment with a site URL builds URLs its own repository accepts', () => {
+  for (const name of ['dev', 'prod']) {
+    const env = routes.getEnvironment(name);
+    if (!env.siteBase) continue;
+    assert.ok(isProgramUrl(programUrlPrefixes(env.repo), routes.programUrl(env, ID)), name);
+  }
+});
+
+test('programUrl: a dev program URL is on the LFX dev site', () => {
+  const url = routes.programUrl(routes.getEnvironment('dev'), ID);
+  assert.equal(url, `https://mentorship.dev.lfx.dev/programs/${ID}`);
+  assert.equal(routes.programIdFromUrl(url), ID);
+});
+
+test('programUrl: refuses while the environment has no site URL configured', () => {
+  assert.throws(() => routes.programUrl({ name: 'dev', siteBase: null }, ID), /LFX dev site URL is not configured/);
+});
+
+test('programUrl: refuses a non-id', () => {
+  assert.throws(() => routes.programUrl(routes.getEnvironment('prod'), 'x'), /Not an LFX program id/);
+});
+
+test('programIdFromUrl: the id is the UUID at the end of a program URL', () => {
+  assert.equal(routes.programIdFromUrl(`https://mentorship.linuxfoundation.org/programs/${ID}`), ID);
+  assert.equal(routes.programIdFromUrl(`https://mentorship.lfx.linuxfoundation.org/project/${ID}`), ID);
+  assert.equal(routes.programIdFromUrl(''), null);
+  assert.equal(routes.programIdFromUrl(`https://x/${ID}/extra`), null);
+  assert.equal(routes.programIdFromUrl(`https://x/a${ID}`), null);
+});

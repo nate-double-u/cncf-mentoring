@@ -2,7 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { parseBoardFields, requireFields } = require('../lib/board-fields');
+const { parseBoardFields, requireFields, textFieldId } = require('../lib/board-fields');
 
 // Shape of a ProjectV2 `fields(first:n){ nodes { ...FieldCommon, ...SingleSelect } }`
 // GraphQL response node.
@@ -76,4 +76,24 @@ test('requireFields: honors a custom status option name', () => {
     ] },
   });
   assert.doesNotThrow(() => requireFields(f, { statusOption: 'Backlog' }));
+});
+
+test('textFieldId: the id of the text field with that name', () => {
+  const node = { fields: { nodes: [
+    { id: 'PVTF_status', name: 'Status', dataType: 'SINGLE_SELECT', options: [] },
+    { id: 'PVTF_lfx', name: 'LFX URL', dataType: 'TEXT' },
+  ] } };
+  assert.equal(textFieldId(node, 'LFX URL'), 'PVTF_lfx');
+});
+
+test('textFieldId: null when the board has no such field, it is not a text field, or the node is empty', () => {
+  const node = { fields: { nodes: [
+    { id: 'PVTF_status', name: 'Status', dataType: 'SINGLE_SELECT', options: [] },
+    { id: 'PVTF_n', name: 'LFX URL', dataType: 'NUMBER' },
+    {},
+  ] } };
+  assert.equal(textFieldId(node, 'LFX URL'), null);
+  assert.equal(textFieldId(node, 'Missing'), null);
+  assert.equal(textFieldId(null, 'LFX URL'), null);
+  assert.equal(textFieldId({}, 'LFX URL'), null);
 });

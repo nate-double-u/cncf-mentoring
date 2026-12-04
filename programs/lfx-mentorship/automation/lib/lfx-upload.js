@@ -1,0 +1,587 @@
+'use strict';
+
+// The LFX uploader's commands (bin/lfx-upload.js is the thin shell around
+// them): create, then invite once LFX approves, and sync for the GitHub side.
+// Everything outside is injected: the LFX client (lib/lfx-client.js), the
+// GitHub client (lib/gh-client.js, or null for --no-github), the ledger
+// (lib/run-manifest.js), the artwork listing, and the export and config data.
+//
+// A run first checks the whole export (right repository, --only names real
+// issues) and stops before any call if that fails. Each program is then judged
+// on its own: problems skip that program and are listed, never guessed around.
+// Nothing is written without --apply.
+
+const path = require('node:path');
+const { RUNS_DIR } = require('./run-manifest');
+const { parseRecordedLfxUrl, isProgramUrl, programUrlPrefixes } = require('./lfx-url');
+const { programIdFromUrl, programUrl, isApproved } = require('./lfx-routes');
+const { buildProgram } = require('./lfx-program');
+const { readStatusWithRetry, shouldUploaderAdvance } = require('./board');
+const { getGlobalApprovers } = require('./approvers');
+const { lfidRe } = require('./validate');
+const { LfxHttpError } = require('./lfx-client');
+const { findProject } = require('./projects');
+const { resolveLogo } = require('./artwork');
+
+function onRepo(issueUrl, repo) {
+  const prefix = `https://github.com/${repo}/issues/`.toLowerCase();
+  return String(issueUrl || '').toLowerCase().startsWith(prefix);
+}
+
+function exportRepoProblems(exportData, env) {
+  const foreign = (exportData.programs || []).filter((p) => !onRepo(p.issue_url, env.repo));
+  if (foreign.length === 0) return [];
+  const numbers = foreign.map((p) => `#${p.issue_number}`).join(', ');
+  return [`This export holds issues from another repository (${numbers}); --env ${env.name} only takes issues from ${env.repo}.`];
+}
+
+// The uploader's ledger (lib/run-manifest.js format): one per environment and
+// term, named apart from populate-term's manifest so teardown never reads it.
+function uploadLedgerPath(baseDir, env, identity) {
+  return path.join(baseDir, RUNS_DIR, `lfx-upload-${env.name}-${identity.year}-t${identity.number}.jsonl`);
+}
+
+// The id of a program that was already created, from the first source that
+// has one: the bot's /lfx-url record on the issue (only github-actions[bot]
+// comments count), the export's lfx_url, then this run's ledger. null when
+// none does. comments is null when GitHub is not consulted.
+function knownProgramId({ record, comments, ledger }) {
+  const fromIssue = programIdFromUrl(parseRecordedLfxUrl(comments || []));
+  if (fromIssue) return { id: fromIssue, source: 'issue' };
+  const fromExport = programIdFromUrl(record.lfx_url);
+  if (fromExport) return { id: fromExport, source: 'export' };
+  const created = (ledger || []).filter((r) => r.type === 'created' && r.issue === record.issue_number);
+  if (created.length) return { id: created[created.length - 1].id, source: 'ledger' };
+  return null;
+}
+
+async function assessCreate({ record, termConfig, projectsYaml, toggleCopy, lfc102Required, artwork, comments, ledger, lfx }) {
+  const issue = record.issue_number;
+  const known = knownProgramId({ record, comments, ledger });
+  if (known) {
+    const exists = { issue, action: 'exists', id: known.id, source: known.source, problems: [] };
+    // A logo is retried only on a program this tool created and has no logo
+    // line for; a program made by hand is left alone.
+    const ours = (ledger || []).some((r) => r.type === 'created' && r.issue === issue && r.id === known.id);
+    const logoDone = (ledger || []).some((r) => r.type === 'logo' && r.id === known.id);
+    if (ours && !logoDone) {
+      const project = findProject(projectsYaml, record.cncf_project);
+      exists.retryLogo = true;
+      exists.logo = project
+        ? resolveLogo({ project, paths: artwork.paths, overrides: artwork.overrides })
+        : { problem: `${record.cncf_project} is not in projects.yml.` };
+    }
+    return exists;
+  }
+
+  const problems = [];
+  const project = findProject(projectsYaml, record.cncf_project);
+  if (!project) problems.push(`${record.cncf_project} is not in projects.yml.`);
+  const uids = await lfx.projectUids(record.cncf_project_slug);
+  if (uids.length > 1) {
+    problems.push(`${uids.length} LFX projects have slug "${record.cncf_project_slug}"; expected exactly one.`);
+  }
+  const built = await buildProgram({
+    record,
+    termConfig,
+    projectId: uids.length === 1 ? uids[0] : null,
+    websiteUrl: project ? project.homepage : null,
+    toggleCopy,
+    lfc102Required,
+  });
+  // With several matches, buildProgram's generic "No LFX project" adds nothing.
+  problems.push(...built.problems.filter((p) => !(uids.length > 1 && p.startsWith('No LFX project for slug'))));
+  if (problems.length) return { issue, action: 'blocked', problems, payload: null };
+
+  const { name } = built.payload;
+  const available = await lfx.nameAvailable(name);
+  if (available === null) {
+    return { issue, action: 'blocked', payload: null,
+      problems: ['LFX gave an unrecognized answer about whether the name is free (see lib/lfx-routes.js).'] };
+  }
+  if (!available) {
+    const ours = (ledger || []).some((r) => r.type === 'create-intent' && r.issue === issue);
+    const problem = ours
+      ? `An earlier run sent the create for this program but recorded no id; LFX now has a program named "${name}". `
+        + `Find it on LFX and record it with /lfx-url on #${issue}, then re-run.`
+      : `A program named "${name}" already exists on LFX, id unknown here. `
+        + `If it is this proposal's, record it with /lfx-url on #${issue} and re-run.`;
+    return { issue, action: 'name-taken', payload: null, problems: [problem] };
+  }
+  const logo = resolveLogo({ project, paths: artwork.paths, overrides: artwork.overrides });
+  return { issue, action: 'create', problems, payload: built.payload, logo };
+}
+
+// The programs a run covers: all of them, or those named by --only. Issue
+// numbers --only names that the export doesn't hold are a problem.
+function selectPrograms(exportData, only) {
+  const programs = exportData.programs || [];
+  if (!only) return { programs, problems: [] };
+  const missing = only.filter((n) => !programs.some((p) => p.issue_number === n));
+  if (missing.length) {
+    return { programs: [], problems: [`--only names issues that are not in this export: ${missing.map((n) => `#${n}`).join(', ')}.`] };
+  }
+  return { programs: programs.filter((p) => only.includes(p.issue_number)), problems: [] };
+}
+
+// The programs a run covers, after the checks every command makes first: the
+// export is from the environment's repository, and --only names real issues.
+function selectRun(exportData, env, only) {
+  const foreign = exportRepoProblems(exportData, env);
+  if (foreign.length) return { programs: [], problems: foreign };
+  return selectPrograms(exportData, only);
+}
+
+// Assess every selected program for `create`. Reads only. A non-empty
+// problems list means the run must not go ahead at all.
+async function planCreate({ exportData, env, only, gh, ...deps }) {
+  const { programs, problems } = selectRun(exportData, env, only);
+  if (problems.length) return { problems, assessments: [] };
+  const assessments = [];
+  for (const record of programs) {
+    const comments = gh ? await gh.listComments({ number: record.issue_number }) : null;
+    assessments.push(await assessCreate({ ...deps, record, comments }));
+  }
+  return { problems: [], assessments };
+}
+
+const SOURCES = {
+  issue: "the issue's /lfx-url record",
+  export: "the export's lfx_url",
+  ledger: 'this run ledger',
+};
+const DETAIL = ' '.repeat(15);
+
+// The plan as text, for the terminal. With apply false it ends by saying
+// nothing was written.
+function renderCreatePlan(plan, { env, apply }) {
+  if (plan.problems.length) {
+    return [`LFX create (${env.name}) stopped before doing anything:`, ...plan.problems.map((p) => `  - ${p}`)].join('\n');
+  }
+  const lines = [`LFX create (${env.name}), ${plan.assessments.length} programs:`];
+  const count = { create: 0, exists: 0, blocked: 0, 'name-taken': 0, logo: 0 };
+  for (const a of plan.assessments) {
+    count[a.action] += 1;
+    const head = `  #${a.issue} ${a.action.padEnd(11)}`;
+    if (a.action === 'create') {
+      lines.push(`${head} ${a.payload.name}`);
+      if (a.logo.problem) {
+        count.logo += 1;
+        lines.push(`${DETAIL}needs logo: ${a.logo.problem}`);
+      } else {
+        lines.push(`${DETAIL}logo ${a.logo.path}`);
+      }
+    } else if (a.action === 'exists') {
+      lines.push(`${head} ${a.id} (from ${SOURCES[a.source]})`);
+      if (a.retryLogo) lines.push(a.logo.problem ? `${DETAIL}needs logo: ${a.logo.problem}` : `${DETAIL}logo retry ${a.logo.path}`);
+    } else {
+      lines.push(head.trimEnd());
+      for (const p of a.problems) lines.push(`${DETAIL}- ${p}`);
+    }
+  }
+  lines.push(`${count.create} to create, ${count.exists} already created, ${count.blocked} blocked, `
+    + `${count['name-taken']} name taken; ${count.logo} needs a logo.`);
+  if (!apply) lines.push('Dry run: nothing was written. Re-run with --apply to create.');
+  return lines.join('\n');
+}
+
+const CONTENT_TYPES = { png: 'image/png', jpeg: 'image/jpeg' };
+const LOGO_MAX_BYTES = 2 * 1024 * 1024; // LFX: PNG or JPEG, at most 2 MB
+
+// Upload one program's logo. Returns 'uploaded', 'needs logo: <why>' (nothing
+// usable to send) or 'failed: <error>'; never throws, so a logo can't stop a
+// run. Only an upload that succeeded is written to the ledger, so the next run
+// retries the rest.
+async function uploadLogo({ issue, id, logo, lfx, ledger, artwork, now }) {
+  if (logo.problem) return `needs logo: ${logo.problem}`;
+  try {
+    let bytes = await artwork.fetch(logo.path);
+    let format = logo.format;
+    if (format === 'svg') {
+      bytes = await artwork.svgToPng(bytes);
+      format = 'png';
+    }
+    if (bytes.length > LOGO_MAX_BYTES) {
+      return `needs logo: ${logo.path} is ${(bytes.length / 1024).toFixed(1)} KB; LFX allows at most ${LOGO_MAX_BYTES / 1024} KB.`;
+    }
+    await lfx.uploadLogo(id, bytes, CONTENT_TYPES[format]);
+  } catch (e) {
+    return `failed: ${e.message}`;
+  }
+  ledger.append({ type: 'logo', issue, id, path: logo.path, sha: artwork.sha, at: now() });
+  return 'uploaded';
+}
+
+// create --apply, LFX side. For each program planned for creation: an intent
+// line, the create, the id line the moment LFX returns it, then the logo.
+async function runCreate(plan, { lfx, ledger, artwork, now }) {
+  const outcomes = [];
+  for (const a of plan.assessments) {
+    const { issue } = a;
+    if (a.action === 'exists' && a.retryLogo) {
+      const logo = await uploadLogo({ issue, id: a.id, logo: a.logo, lfx, ledger, artwork, now });
+      outcomes.push({ issue, id: a.id, created: false, logo });
+      continue;
+    }
+    if (a.action !== 'create') continue;
+    ledger.append({ type: 'create-intent', issue, name: a.payload.name, at: now() });
+    let id;
+    try {
+      id = await lfx.createProgram(a.payload);
+    } catch (e) {
+      // LFX may or may not have made it. Stop: the dangling intent line makes
+      // the next run's name check say so instead of creating it twice.
+      return { stopped: { issue, error: e.message }, outcomes };
+    }
+    ledger.append({ type: 'created', issue, id, at: now() });
+    const logo = await uploadLogo({ issue, id, logo: a.logo, lfx, ledger, artwork, now });
+    outcomes.push({ issue, id, created: true, logo });
+  }
+  return { stopped: null, outcomes };
+}
+
+// What a create --apply run wrote, as text.
+function renderCreateResult({ stopped, outcomes }) {
+  const logoText = (logo) => (logo.startsWith('needs logo') ? logo : `logo ${logo}`);
+  const lines = outcomes.map((o) => (o.created
+    ? `  #${o.issue} created ${o.id}; ${logoText(o.logo)}`
+    : `  #${o.issue} logo retry on ${o.id}: ${o.logo}`));
+  if (stopped) {
+    lines.push(`Stopped at #${stopped.issue}: ${stopped.error}`);
+    lines.push(`LFX may or may not have created #${stopped.issue}; the next run checks the name before creating anything. `
+      + `Nothing after #${stopped.issue} was attempted.`);
+  }
+  return lines.join('\n');
+}
+
+const POSTED = 'Posted to LFX';
+
+// Move the issue's card forward to `target` when the board allows it
+// (lib/board.js shouldUploaderAdvance), and fill the LFX URL field if the board
+// has one. board is null when this repository has no board configured; gh
+// is null under --no-github.
+async function updateCard({ issue, url, target, gh, board, sleep }) {
+  if (!gh) return { card: 'not updated (--no-github)', field: 'not updated (--no-github)' };
+  if (!board) return { card: 'no board configured', field: 'no board configured' };
+  const { nodeId } = await gh.getIssue({ number: issue });
+  const { itemId } = await gh.addToBoard({ contentId: nodeId });
+  const { currentStatus, readFailed } = await readStatusWithRetry(() => gh.readStatus({ itemId }), { sleep });
+  let card = readFailed ? 'left (status unreadable)' : (currentStatus ? `left in ${currentStatus}` : 'left with no status');
+  if (shouldUploaderAdvance(currentStatus, target, readFailed)) {
+    await gh.setFields({ itemId, status: target });
+    card = `moved to ${target}`;
+  }
+  if (url == null) return { card, field: 'unchanged' };
+  if (!board.lfxUrlFieldId) return { card, field: 'no LFX URL field on the board' };
+  await gh.setTextField({ itemId, fieldId: board.lfxUrlFieldId, text: url });
+  return { card, field: 'set' };
+}
+
+// Poll the issue until the bot's record shows `url`; false if it never does.
+async function waitForRecord({ issue, url, gh, sleep, waitTries, waitMs }) {
+  for (let i = 0; i < waitTries; i++) {
+    await sleep(waitMs);
+    if (parseRecordedLfxUrl(await gh.listComments({ number: issue })) === url) return true;
+  }
+  return false;
+}
+
+// Record one program on its proposal issue through the existing /lfx-url
+// command, then update its card. The bot's comment is the record: this posts
+// the command and waits for the bot, never writes the record itself.
+async function recordProgram({ issue, id, env, gh, board, sleep, waitTries = 10, waitMs = 3000 }) {
+  if (!env.siteBase) {
+    return { issue, id, recorded: 'no', note: `The LFX ${env.name} site URL is not configured in lib/lfx-routes.js, so this program can't be recorded yet.` };
+  }
+  const url = programUrl(env, id);
+  if (!isProgramUrl(programUrlPrefixes(env.repo), url)) {
+    return { issue, id, recorded: 'no', note: `${env.repo} does not accept ${url} (PROGRAM_URL_PREFIXES in lib/lfx-url.js).` };
+  }
+  const existing = parseRecordedLfxUrl(await gh.listComments({ number: issue }));
+  if (existing && existing !== url) {
+    return { issue, id, url, recorded: 'no', note: `#${issue} already records a different LFX URL (${existing}); not changing it.` };
+  }
+  let recorded = 'already';
+  if (!existing) {
+    await gh.postComment({ number: issue, body: `/lfx-url ${url}` });
+    if (!(await waitForRecord({ issue, url, gh, sleep, waitTries, waitMs }))) {
+      return { issue, id, url, recorded: 'posted, no bot record yet',
+        note: `Check #${issue}: the /lfx-url workflow may have rejected the command or still be running.` };
+    }
+    recorded = 'posted';
+  }
+  const card = await updateCard({ issue, url, target: POSTED, gh, board, sleep });
+  return { issue, id, url, recorded, ...card };
+}
+
+// Before any /lfx-url is posted: the workflow only accepts it from a global
+// approver, so a run as anyone else would only collect refusals.
+function githubWriteProblems({ ghLogin, approversYaml }) {
+  if (getGlobalApprovers(approversYaml).includes(String(ghLogin || '').toLowerCase())) return [];
+  return [`gh is logged in as ${ghLogin}, who is not a global approver in approvers.yml; the /lfx-url workflow would refuse the commands.`];
+}
+
+// The GitHub side of create, for every program that has an id: those that
+// already existed and those this run created. One at a time, each waiting for
+// its bot record, so the /lfx-url runs don't pile up.
+async function runRecord({ plan, result, recordOne = recordProgram, ...deps }) {
+  const createdIds = new Map(result.outcomes.filter((o) => o.created).map((o) => [o.issue, o.id]));
+  const records = [];
+  for (const a of plan.assessments) {
+    const id = a.action === 'exists' ? a.id : createdIds.get(a.issue);
+    if (id) records.push(await recordOne({ ...deps, issue: a.issue, id }));
+  }
+  return records;
+}
+
+// The GitHub side of a create run, as text.
+function renderRecordResult(records) {
+  return records.map((r) => {
+    const fieldText = r.field === 'set' ? 'LFX URL field set' : r.field;
+    if (r.recorded === 'posted') return `  #${r.issue} recorded ${r.url}; card ${r.card}; ${fieldText}`;
+    if (r.recorded === 'already') return `  #${r.issue} already recorded ${r.url}; card ${r.card}; ${fieldText}`;
+    if (r.recorded === 'no') return `  #${r.issue} not recorded (${r.id}): ${r.note}`;
+    return `  #${r.issue} posted /lfx-url ${r.url}, no bot record yet: ${r.note}`;
+  }).join('\n');
+}
+
+// What `invite` would do for one program. Reads only. Mentors are invited only
+// once LFX itself reports the program approved; the board is never consulted.
+async function assessInvite({ record, comments, ledger, allowLfid, lfx }) {
+  const issue = record.issue_number;
+  const known = knownProgramId({ record, comments, ledger });
+  if (!known) return { issue, action: 'not-created' };
+  const { id } = known;
+  const program = await lfx.getProgram(id);
+  if (!program) return { issue, action: 'unknown-on-lfx', id };
+  if (!isApproved(program.status)) return { issue, action: 'not-approved', id, status: program.status };
+  const roster = await lfx.memberLfids(id);
+  const mentors = (record.mentors || []).map((m) => {
+    const lfid = String(m.lfid || '').trim().toLowerCase();
+    return { name: m.name, email: m.email, lfid, state: mentorState({ lfid, id, roster, ledger, allowLfid }) };
+  });
+  const assessment = { issue, action: 'invite', id, mentors };
+  if (roster === null) assessment.rosterUnreadable = true;
+  return assessment;
+}
+
+// One mentor's invite state. An invite whose intent line has no matching
+// "invited" line is never retried: the invitation may have gone out, and a
+// retry would email the mentor twice.
+// allowLfid (lowercased) limits invites to those usernames; null allows all.
+function mentorState({ lfid, id, roster, ledger, allowLfid }) {
+  if (!lfid || !lfidRe.test(lfid)) return 'invalid lfid';
+  if (allowLfid && !allowLfid.includes(lfid)) return 'not on --allow-lfid';
+  if ((roster || []).includes(lfid)) return 'member';
+  const lines = (ledger || []).filter((r) => r.id === id && r.lfid === lfid);
+  if (lines.some((r) => r.type === 'invited')) return 'invited';
+  // Each intent is settled by a rejection (no email went out); one left over
+  // means an invite may have been sent.
+  const intents = lines.filter((r) => r.type === 'invite-intent').length;
+  const rejected = lines.filter((r) => r.type === 'invite-rejected').length;
+  return intents > rejected ? 'unclear' : 'invite';
+}
+
+// Assess every selected program for `invite`. Reads only. A non-empty
+// problems list means the run must not go ahead at all.
+async function planInvite({ exportData, env, only, gh, ledger, allowLfid, lfx }) {
+  const { programs, problems } = selectRun(exportData, env, only);
+  if (problems.length) return { problems, assessments: [] };
+  if (env.name !== 'prod' && !allowLfid) {
+    return { problems: [`--env ${env.name} invites only listed LF usernames: pass --allow-lfid.`], assessments: [] };
+  }
+  const allow = allowLfid ? allowLfid.map((l) => String(l).trim().toLowerCase()) : null;
+  const assessments = [];
+  for (const record of programs) {
+    const comments = gh ? await gh.listComments({ number: record.issue_number }) : null;
+    assessments.push(await assessInvite({ record, comments, ledger, allowLfid: allow, lfx }));
+  }
+  return { problems: wrongEnvironmentProblems(assessments, env), assessments };
+}
+
+// When LFX knows none of the programs this export records, the ids almost
+// certainly belong to another environment: stop rather than act on any.
+function wrongEnvironmentProblems(assessments, env) {
+  const unknown = assessments.filter((a) => a.action === 'unknown-on-lfx');
+  const found = assessments.filter((a) => a.action === 'invite' || a.action === 'not-approved');
+  if (!unknown.length || found.length) return [];
+  return [`LFX ${env.name} knows none of the recorded programs (${unknown.map((a) => `#${a.issue}`).join(', ')}). `
+    + "This export's ids are probably from another environment; nothing was done."];
+}
+
+// The invite plan as text. Every mentor is listed with name, email and LF
+// username so a wrong but well-formed username can be caught by eye.
+function renderInvitePlan(plan, { env, apply }) {
+  if (plan.problems.length) {
+    return [`LFX invite (${env.name}) stopped before doing anything:`, ...plan.problems.map((p) => `  - ${p}`)].join('\n');
+  }
+  const lines = [`LFX invite (${env.name}), ${plan.assessments.length} programs:`];
+  const count = { invites: 0, approved: 0, 'not-approved': 0, 'not-created': 0, 'unknown-on-lfx': 0 };
+  for (const a of plan.assessments) {
+    if (a.action === 'invite') {
+      count.approved += 1;
+      lines.push(`  #${a.issue} approved    ${a.id}`);
+      const width = Math.max(...a.mentors.map((m) => m.lfid.length));
+      for (const m of a.mentors) {
+        if (m.state === 'invite') count.invites += 1;
+        const note = m.state === 'unclear' ? `  (an earlier run may have invited ${m.lfid}; check LFX, never retried here)` : '';
+        lines.push(`${DETAIL}${m.state.padEnd(9)} ${m.lfid.padEnd(width)}  ${m.name} <${m.email}>${note}`);
+      }
+      if (a.rosterUnreadable) lines.push(`${DETAIL}roster unreadable: LFX membership could not be checked`);
+    } else {
+      count[a.action] += 1;
+      if (a.action === 'not-created') lines.push(`  #${a.issue} not created yet`);
+      if (a.action === 'not-approved') lines.push(`  #${a.issue} not approved ${a.id} (LFX status: ${a.status})`);
+      if (a.action === 'unknown-on-lfx') lines.push(`  #${a.issue} unknown on LFX ${a.id}`);
+    }
+  }
+  lines.push(`${count.invites} to invite in ${count.approved} approved program${count.approved === 1 ? '' : 's'}; `
+    + `${count['not-approved']} not approved yet, ${count['not-created']} not created, ${count['unknown-on-lfx']} unknown on LFX.`);
+  if (!apply) lines.push('Dry run: nothing was written. Re-run with --apply to invite.');
+  return lines.join('\n');
+}
+
+const APPROVED = 'LFX Approved';
+const MENTORS_ADDED = 'Mentors added';
+
+// A definite refusal of one username (any 4xx but auth): no email went out.
+function isRejection(e) {
+  return e instanceof LfxHttpError && e.status >= 400 && e.status < 500 && e.status !== 401 && e.status !== 403;
+}
+
+// Mentor states that keep a program from being complete (the card stays at
+// LFX Approved). Mentors left out by --allow-lfid don't count.
+const OUTSTANDING = new Set(['invalid lfid', 'unclear']);
+
+// invite --apply. For each approved program: the card to LFX Approved, then
+// each mentor due an invite gets an intent line, the invite, and an "invited"
+// line. A username LFX refuses is recorded as rejected and the run goes on;
+// any other error stops the run with the intent line left, so the next run
+// treats that mentor as unclear instead of emailing them twice. The card moves
+// on to Mentors added once nothing is outstanding.
+async function runInvite(plan, { lfx, ledger, gh, board, sleep, now }) {
+  const outcomes = [];
+  for (const a of plan.assessments) {
+    if (a.action !== 'invite') continue;
+    const { issue, id } = a;
+    await updateCard({ issue, url: null, target: APPROVED, gh, board, sleep });
+    const invites = [];
+    for (const mentor of a.mentors.filter((x) => x.state === 'invite')) {
+      const { lfid } = mentor;
+      ledger.append({ type: 'invite-intent', issue, id, lfid, at: now() });
+      try {
+        await lfx.invite(id, lfid);
+      } catch (e) {
+        if (!isRejection(e)) return { stopped: { issue, lfid, error: e.message }, outcomes };
+        ledger.append({ type: 'invite-rejected', issue, id, lfid, at: now() });
+        invites.push({ lfid, result: `rejected: ${e.message}` });
+        continue;
+      }
+      ledger.append({ type: 'invited', issue, id, lfid, at: now() });
+      invites.push({ lfid, result: 'invited' });
+    }
+    const complete = invites.every((i) => i.result === 'invited') && !a.mentors.some((x) => OUTSTANDING.has(x.state));
+    const card = complete
+      ? (await updateCard({ issue, url: null, target: MENTORS_ADDED, gh, board, sleep })).card
+      : `left at ${APPROVED}: not every mentor is invited`;
+    outcomes.push({ issue, id, invites, complete, card });
+  }
+  return { stopped: null, outcomes };
+}
+
+// What an invite --apply run did, as text.
+function renderInviteResult({ stopped, outcomes }) {
+  const lines = [];
+  for (const o of outcomes) {
+    lines.push(`  #${o.issue} ${o.id}`);
+    if (!o.invites.length) lines.push(`${DETAIL}nobody left to invite`);
+    for (const i of o.invites) {
+      lines.push(i.result === 'invited' ? `${DETAIL}invited ${i.lfid}` : `${DETAIL}${i.result} (${i.lfid})`);
+    }
+    lines.push(`${DETAIL}card ${o.card}`);
+  }
+  if (stopped) {
+    lines.push(`Stopped at #${stopped.issue} while inviting ${stopped.lfid}: ${stopped.error}`);
+    lines.push(`An invitation to ${stopped.lfid} may or may not have gone out. The next run lists ${stopped.lfid} as unclear `
+      + 'and never retries it; check LFX. Nothing after it was attempted.');
+  }
+  return lines.join('\n');
+}
+
+// Mentor states that count as on the program for the Mentors added column.
+const ON_PROGRAM = new Set(['member', 'invited']);
+
+// Where `sync` would put one program's card, from live LFX state. Reads only.
+// Builds on assessInvite with no allow-list, so every mentor counts.
+async function assessSync({ record, comments, ledger, lfx }) {
+  const a = await assessInvite({ record, comments, ledger, allowLfid: null, lfx });
+  const recordedUrl = parseRecordedLfxUrl(comments || []);
+  if (a.action === 'not-created') return a;
+  let target = null;
+  if (a.action === 'not-approved') target = POSTED;
+  if (a.action === 'invite') target = a.mentors.every((x) => ON_PROGRAM.has(x.state)) ? MENTORS_ADDED : APPROVED;
+  return { ...a, recordedUrl, target };
+}
+
+// Assess every selected program for `sync`. Reads only.
+async function planSync({ exportData, env, only, gh, ledger, lfx }) {
+  const { programs, problems } = selectRun(exportData, env, only);
+  if (problems.length) return { problems, assessments: [] };
+  const assessments = [];
+  for (const record of programs) {
+    const comments = gh ? await gh.listComments({ number: record.issue_number }) : null;
+    assessments.push(await assessSync({ record, comments, ledger, lfx }));
+  }
+  return { problems: wrongEnvironmentProblems(assessments, env), assessments };
+}
+
+// sync --apply: the GitHub side only, nothing on LFX. For each program LFX
+// knows: record its URL if the issue lacks it (recordProgram, which also
+// brings the card to Posted to LFX), then move the card on to its target. The
+// card is left alone when the issue records a different URL or the bot has not
+// confirmed the record; where nothing can be recorded yet (no site URL), it
+// still follows LFX.
+async function runSync(plan, { env, gh, board, sleep, waitTries, waitMs }) {
+  const results = [];
+  for (const a of plan.assessments) {
+    if (!a.target) continue;
+    const { issue, id } = a;
+    const rec = await recordProgram({ issue, id, env, gh, board, sleep, waitTries, waitMs });
+    const confirmed = rec.recorded === 'posted' || rec.recorded === 'already' || (rec.recorded === 'no' && !a.recordedUrl);
+    const card = confirmed
+      ? (await updateCard({ issue, url: null, target: a.target, gh, board, sleep })).card
+      : "left alone: the issue's LFX URL is not confirmed";
+    results.push({ issue, id, record: rec, card });
+  }
+  return results;
+}
+
+// The sync plan as a status table.
+function renderSyncPlan(plan, { env, apply }) {
+  if (plan.problems.length) {
+    return [`LFX sync (${env.name}) stopped before doing anything:`, ...plan.problems.map((p) => `  - ${p}`)].join('\n');
+  }
+  const lines = [`LFX sync (${env.name}), ${plan.assessments.length} programs:`];
+  for (const a of plan.assessments) {
+    if (a.action === 'not-created') { lines.push(`  #${a.issue} not created yet`); continue; }
+    if (a.action === 'unknown-on-lfx') { lines.push(`  #${a.issue} unknown on LFX ${a.id}`); continue; }
+    const lfx = a.action === 'invite'
+      ? `LFX approved, mentors ${a.mentors.filter((x) => ON_PROGRAM.has(x.state)).length}/${a.mentors.length} on the program`
+      : `LFX ${a.status}`;
+    lines.push(`  #${a.issue} ${a.id}  ${lfx}; URL ${a.recordedUrl ? 'recorded' : 'not recorded'}; card -> ${a.target}`);
+  }
+  if (!apply) lines.push('Dry run: nothing was written. Re-run with --apply to update GitHub.');
+  return lines.join('\n');
+}
+
+// What a sync --apply run did, as text.
+function renderSyncResult(results) {
+  return results.map((r) => `${renderRecordResult([r.record])}\n${DETAIL}card ${r.card}`).join('\n');
+}
+
+module.exports = {
+  exportRepoProblems, uploadLedgerPath, knownProgramId, assessCreate, planCreate, renderCreatePlan,
+  runCreate, renderCreateResult, recordProgram, githubWriteProblems, runRecord, renderRecordResult,
+  assessInvite, planInvite, renderInvitePlan, runInvite, renderInviteResult,
+  assessSync, planSync, runSync, renderSyncPlan, renderSyncResult,
+};

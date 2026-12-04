@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const {
-  recordedLfxUrlComment, parseRecordedLfxUrl, lfxUrlDecision, findExportedProgram,
+  recordedLfxUrlComment, parseRecordedLfxUrl, lfxUrlDecision, isProgramUrl, expectedProgramUrls, findExportedProgram,
   exportTermLabel, readExports, locateExportedProgram, termMismatchWarning,
   recordedPrograms, renderRecordedIssues, recordedUrlNextSteps, populateRecordedUrls,
   changedRecordedPrograms, programCountLabel, upsertLfxUrlBlock, stripLfxUrlBlock,
@@ -66,73 +66,74 @@ test('parseRecordedLfxUrl: empty / none → empty string', () => {
 // other lfx.linuxfoundation.org products, the bare host, a bad id — is rejected,
 // so the board only advances on a real program URL.
 const admins = ['natedoubleu', 'dkrook'];
+const PROD_REPO = 'cncf/mentoring';
 
 test('lfxUrlDecision: non-admin is rejected', () => {
   assert.deepEqual(
-    lfxUrlDecision({ commenter: 'randomuser', admins, currentLabels: ['Exported'], arg: LFX }),
+    lfxUrlDecision({ repo: PROD_REPO, commenter: 'randomuser', admins, currentLabels: ['Exported'], arg: LFX }),
     { ok: false, reason: 'not-admin' });
 });
 
 test('lfxUrlDecision: admin match is case-insensitive', () => {
-  const d = lfxUrlDecision({ commenter: 'NateDoubleU', admins, currentLabels: ['Exported'], arg: LFX });
+  const d = lfxUrlDecision({ repo: PROD_REPO, commenter: 'NateDoubleU', admins, currentLabels: ['Exported'], arg: LFX });
   assert.equal(d.ok, true);
 });
 
 test('lfxUrlDecision: requires the Exported label', () => {
   assert.deepEqual(
-    lfxUrlDecision({ commenter: 'natedoubleu', admins, currentLabels: ['CNCF Approved'], arg: LFX }),
+    lfxUrlDecision({ repo: PROD_REPO, commenter: 'natedoubleu', admins, currentLabels: ['CNCF Approved'], arg: LFX }),
     { ok: false, reason: 'not-exported' });
 });
 
 test('lfxUrlDecision: a closed issue is rejected (reopen first)', () => {
   assert.deepEqual(
-    lfxUrlDecision({ commenter: 'natedoubleu', admins, currentLabels: ['Exported'], arg: LFX, closed: true }),
+    lfxUrlDecision({ repo: PROD_REPO, commenter: 'natedoubleu', admins, currentLabels: ['Exported'], arg: LFX, closed: true }),
     { ok: false, reason: 'issue-closed' });
 });
 
 test('lfxUrlDecision: auth is checked before the closed state', () => {
   assert.deepEqual(
-    lfxUrlDecision({ commenter: 'randomuser', admins, currentLabels: ['Exported'], arg: LFX, closed: true }),
+    lfxUrlDecision({ repo: PROD_REPO, commenter: 'randomuser', admins, currentLabels: ['Exported'], arg: LFX, closed: true }),
     { ok: false, reason: 'not-admin' });
 });
 
 test('lfxUrlDecision: closed is reported before not-exported', () => {
   assert.deepEqual(
-    lfxUrlDecision({ commenter: 'natedoubleu', admins, currentLabels: [], arg: LFX, closed: true }),
+    lfxUrlDecision({ repo: PROD_REPO, commenter: 'natedoubleu', admins, currentLabels: [], arg: LFX, closed: true }),
     { ok: false, reason: 'issue-closed' });
 });
 
 test('lfxUrlDecision: missing URL argument', () => {
   assert.deepEqual(
-    lfxUrlDecision({ commenter: 'natedoubleu', admins, currentLabels: ['Exported'], arg: '' }),
+    lfxUrlDecision({ repo: PROD_REPO, commenter: 'natedoubleu', admins, currentLabels: ['Exported'], arg: '' }),
     { ok: false, reason: 'missing-url' });
   assert.deepEqual(
-    lfxUrlDecision({ commenter: 'natedoubleu', admins, currentLabels: ['Exported'], arg: '   ' }),
+    lfxUrlDecision({ repo: PROD_REPO, commenter: 'natedoubleu', admins, currentLabels: ['Exported'], arg: '   ' }),
     { ok: false, reason: 'missing-url' });
 });
 
 test('lfxUrlDecision: a valid LFX program URL passes', () => {
   assert.deepEqual(
-    lfxUrlDecision({ commenter: 'natedoubleu', admins, currentLabels: ['Exported'], arg: LFX }),
+    lfxUrlDecision({ repo: PROD_REPO, commenter: 'natedoubleu', admins, currentLabels: ['Exported'], arg: LFX }),
     { ok: true, url: LFX });
 });
 
 test('lfxUrlDecision: a program URL on the new site passes', () => {
   const next = 'https://mentorship.linuxfoundation.org/programs/005db8db-7efe-4433-9605-91d14174c72c';
   assert.deepEqual(
-    lfxUrlDecision({ commenter: 'natedoubleu', admins, currentLabels: ['Exported'], arg: next }),
+    lfxUrlDecision({ repo: PROD_REPO, commenter: 'natedoubleu', admins, currentLabels: ['Exported'], arg: next }),
     { ok: true, url: next });
 });
 
 test('lfxUrlDecision: an uppercase-hex UUID still passes', () => {
   const upper = 'https://mentorship.lfx.linuxfoundation.org/project/005DB8DB-7EFE-4433-9605-91D14174C72C';
   assert.deepEqual(
-    lfxUrlDecision({ commenter: 'natedoubleu', admins, currentLabels: ['Exported'], arg: upper }),
+    lfxUrlDecision({ repo: PROD_REPO, commenter: 'natedoubleu', admins, currentLabels: ['Exported'], arg: upper }),
     { ok: true, url: upper });
 });
 
 test('lfxUrlDecision: trims surrounding whitespace and records the URL as given', () => {
-  const d = lfxUrlDecision({ commenter: 'natedoubleu', admins, currentLabels: ['Exported'], arg: `  ${LFX}  ` });
+  const d = lfxUrlDecision({ repo: PROD_REPO, commenter: 'natedoubleu', admins, currentLabels: ['Exported'], arg: `  ${LFX}  ` });
   assert.deepEqual(d, { ok: true, url: LFX });
 });
 
@@ -155,9 +156,58 @@ test('lfxUrlDecision: anything that is not an exact LFX program URL is rejected'
   ];
   for (const arg of bad) {
     assert.deepEqual(
-      lfxUrlDecision({ commenter: 'natedoubleu', admins, currentLabels: ['Exported'], arg }),
+      lfxUrlDecision({ repo: PROD_REPO, commenter: 'natedoubleu', admins, currentLabels: ['Exported'], arg }),
       { ok: false, reason: 'invalid-url' }, arg);
   }
+});
+
+// Characterization (before extracting the UUID pattern): each UUID group must
+// have its exact length.
+test('lfxUrlDecision: a UUID with a wrong-length group is rejected', () => {
+  for (const id of ['005db8d-7efe-4433-9605-91d14174c72c', '005db8db-7efe-4433-9605-91d14174c72', '005db8db-7efe-44330-9605-91d14174c72c']) {
+    const arg = `https://mentorship.linuxfoundation.org/programs/${id}`;
+    assert.deepEqual(
+      lfxUrlDecision({ repo: PROD_REPO, commenter: 'natedoubleu', admins, currentLabels: ['Exported'], arg }),
+      { ok: false, reason: 'invalid-url' }, arg);
+  }
+});
+
+// A repository not listed in PROGRAM_URL_PREFIXES accepts no program URL.
+test('lfxUrlDecision: a repository with no configured program URLs rejects every URL', () => {
+  for (const repo of ['someone/fork', undefined]) {
+    assert.deepEqual(
+      lfxUrlDecision({ repo, commenter: 'natedoubleu', admins, currentLabels: ['Exported'], arg: LFX }),
+      { ok: false, reason: 'no-program-urls' }, String(repo));
+  }
+});
+
+test('isProgramUrl: a listed prefix followed directly by a program id, and nothing else', () => {
+  const id = '005db8db-7efe-4433-9605-91d14174c72c';
+  const dev = ['https://mentorship.dev.example.org/programs/'];
+  assert.equal(isProgramUrl(dev, `https://mentorship.dev.example.org/programs/${id}`), true);
+  assert.equal(isProgramUrl(dev, `https://mentorship.linuxfoundation.org/programs/${id}`), false);
+  assert.equal(isProgramUrl(dev, `https://mentorship.dev.example.org/programs/${id}/`), false);
+  assert.equal(isProgramUrl(dev, 'https://mentorship.dev.example.org/programs/not-a-uuid'), false);
+  // A prefix is matched literally: its dots are not wildcards.
+  assert.equal(isProgramUrl(dev, `https://mentorshipXdevXexampleXorg/programs/${id}`), false);
+  assert.equal(isProgramUrl([], `https://mentorship.linuxfoundation.org/programs/${id}`), false);
+});
+
+test('expectedProgramUrls: the accepted shapes for a reply, or empty when there are none', () => {
+  assert.equal(expectedProgramUrls('cncf/mentoring'),
+    '`https://mentorship.linuxfoundation.org/programs/<id>` or `https://mentorship.lfx.linuxfoundation.org/project/<id>`');
+  assert.equal(expectedProgramUrls('nate-double-u/cncf-mentoring'), '`https://mentorship.dev.lfx.dev/programs/<id>`');
+  assert.equal(expectedProgramUrls('someone/fork'), '');
+});
+
+// Each repository accepts only its own environment's program URLs: the dev
+// fork the LFX dev site, cncf/mentoring the production sites.
+test('lfxUrlDecision: the dev fork accepts dev program URLs only, and production never accepts them', () => {
+  const devUrl = 'https://mentorship.dev.lfx.dev/programs/9421fcee-9d52-4ffa-95e5-7076ae2c8e38';
+  const decide = (repo, arg) => lfxUrlDecision({ repo, commenter: 'natedoubleu', admins, currentLabels: ['Exported'], arg });
+  assert.deepEqual(decide('nate-double-u/cncf-mentoring', devUrl), { ok: true, url: devUrl });
+  assert.deepEqual(decide('nate-double-u/cncf-mentoring', LFX), { ok: false, reason: 'invalid-url' });
+  assert.deepEqual(decide(PROD_REPO, devUrl), { ok: false, reason: 'invalid-url' });
 });
 
 // ── findExportedProgram: the "export merged to main" guard (§4.3.5, option C) ──

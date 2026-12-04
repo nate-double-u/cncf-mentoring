@@ -1,0 +1,23 @@
+# Exceptions for picking a project's LFX program logo from cncf/artwork
+# (https://github.com/cncf/artwork). Read through lib/artwork.js.
+#
+# By default the uploader finds projects/<dir>/ by the project's slug, its
+# hyphenated name, its landscape logo's file name, or its name without
+# punctuation, and uses the one PNG in icon/color/ (or the one ending
+# icon-color.png). Add an entry here only when that fails. Keys are project
+# names exactly as in projects.yml; test/artwork.test.js checks them.
+
+# The artwork directory, when no automatic match finds it.
+dirs:
+  external-secrets: external-secrets-operator
+  Visual Studio Code Kubernetes Tools: vs-code-kubernetes-tools
+  Open Policy Agent (OPA): open-policy-agent
+
+# A specific file, when the artwork has no usable icon/color/ folder.
+# Path from the repository root.
+files:
+  # The only icon in the repository; there is no icon/color/ folder.
+  Meshery: projects/meshery/icon/meshery-logo-light.png
+  # The "dark" icon shows every piece on a light page; the "light" one has a
+  # white piece that disappears on white.
+  OpenEverest: projects/openeverest/icon/dark/openeverest-icon-dark.png
