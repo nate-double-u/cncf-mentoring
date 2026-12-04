@@ -19,6 +19,7 @@ const { buildProgram } = require('./lfx-program');
 const { readStatusWithRetry, shouldUploaderAdvance } = require('./board');
 const { getGlobalApprovers } = require('./approvers');
 const { lfidRe } = require('./validate');
+const { LfxHttpError } = require('./lfx-client');
 const { findProject } = require('./projects');
 const { resolveLogo } = require('./artwork');
 
@@ -257,8 +258,10 @@ const POSTED = 'Posted to LFX';
 
 // Move the issue's card forward to `target` when the board allows it
 // (lib/board.js shouldUploaderAdvance), and fill the LFX URL field if the board
-// has one. board is null when this repository has no board configured.
+// has one. board is null when this repository has no board configured; gh
+// is null under --no-github.
 async function updateCard({ issue, url, target, gh, board, sleep }) {
+  if (!gh) return { card: 'not updated (--no-github)', field: 'not updated (--no-github)' };
   if (!board) return { card: 'no board configured', field: 'no board configured' };
   const { nodeId } = await gh.getIssue({ number: issue });
   const { itemId } = await gh.addToBoard({ contentId: nodeId });
@@ -268,6 +271,7 @@ async function updateCard({ issue, url, target, gh, board, sleep }) {
     await gh.setFields({ itemId, status: target });
     card = `moved to ${target}`;
   }
+  if (url == null) return { card, field: 'unchanged' };
   if (!board.lfxUrlFieldId) return { card, field: 'no LFX URL field on the board' };
   await gh.setTextField({ itemId, fieldId: board.lfxUrlFieldId, text: url });
   return { card, field: 'set' };
@@ -371,8 +375,11 @@ function mentorState({ lfid, id, roster, ledger, allowLfid }) {
   if ((roster || []).includes(lfid)) return 'member';
   const lines = (ledger || []).filter((r) => r.id === id && r.lfid === lfid);
   if (lines.some((r) => r.type === 'invited')) return 'invited';
-  if (lines.some((r) => r.type === 'invite-intent')) return 'unclear';
-  return 'invite';
+  // Each intent is settled by a rejection (no email went out); one left over
+  // means an invite may have been sent.
+  const intents = lines.filter((r) => r.type === 'invite-intent').length;
+  const rejected = lines.filter((r) => r.type === 'invite-rejected').length;
+  return intents > rejected ? 'unclear' : 'invite';
 }
 
 // Assess every selected program for `invite`. Reads only. A non-empty
@@ -430,8 +437,75 @@ function renderInvitePlan(plan, { env, apply }) {
   return lines.join('\n');
 }
 
+const APPROVED = 'LFX Approved';
+const MENTORS_ADDED = 'Mentors added';
+
+// A definite refusal of one username (any 4xx but auth): no email went out.
+function isRejection(e) {
+  return e instanceof LfxHttpError && e.status >= 400 && e.status < 500 && e.status !== 401 && e.status !== 403;
+}
+
+// Mentor states that keep a program from being complete (the card stays at
+// LFX Approved). Mentors left out by --allow-lfid don't count.
+const OUTSTANDING = new Set(['invalid lfid', 'unclear']);
+
+// invite --apply. For each approved program: the card to LFX Approved, then
+// each mentor due an invite gets an intent line, the invite, and an "invited"
+// line. A username LFX refuses is recorded as rejected and the run goes on;
+// any other error stops the run with the intent line left, so the next run
+// treats that mentor as unclear instead of emailing them twice. The card moves
+// on to Mentors added once nothing is outstanding.
+async function runInvite(plan, { lfx, ledger, gh, board, sleep, now }) {
+  const outcomes = [];
+  for (const a of plan.assessments) {
+    if (a.action !== 'invite') continue;
+    const { issue, id } = a;
+    await updateCard({ issue, url: null, target: APPROVED, gh, board, sleep });
+    const invites = [];
+    for (const mentor of a.mentors.filter((x) => x.state === 'invite')) {
+      const { lfid } = mentor;
+      ledger.append({ type: 'invite-intent', issue, id, lfid, at: now() });
+      try {
+        await lfx.invite(id, lfid);
+      } catch (e) {
+        if (!isRejection(e)) return { stopped: { issue, lfid, error: e.message }, outcomes };
+        ledger.append({ type: 'invite-rejected', issue, id, lfid, at: now() });
+        invites.push({ lfid, result: `rejected: ${e.message}` });
+        continue;
+      }
+      ledger.append({ type: 'invited', issue, id, lfid, at: now() });
+      invites.push({ lfid, result: 'invited' });
+    }
+    const complete = invites.every((i) => i.result === 'invited') && !a.mentors.some((x) => OUTSTANDING.has(x.state));
+    const card = complete
+      ? (await updateCard({ issue, url: null, target: MENTORS_ADDED, gh, board, sleep })).card
+      : `left at ${APPROVED}: not every mentor is invited`;
+    outcomes.push({ issue, id, invites, complete, card });
+  }
+  return { stopped: null, outcomes };
+}
+
+// What an invite --apply run did, as text.
+function renderInviteResult({ stopped, outcomes }) {
+  const lines = [];
+  for (const o of outcomes) {
+    lines.push(`  #${o.issue} ${o.id}`);
+    if (!o.invites.length) lines.push(`${DETAIL}nobody left to invite`);
+    for (const i of o.invites) {
+      lines.push(i.result === 'invited' ? `${DETAIL}invited ${i.lfid}` : `${DETAIL}${i.result} (${i.lfid})`);
+    }
+    lines.push(`${DETAIL}card ${o.card}`);
+  }
+  if (stopped) {
+    lines.push(`Stopped at #${stopped.issue} while inviting ${stopped.lfid}: ${stopped.error}`);
+    lines.push(`An invitation to ${stopped.lfid} may or may not have gone out. The next run lists ${stopped.lfid} as unclear `
+      + 'and never retries it; check LFX. Nothing after it was attempted.');
+  }
+  return lines.join('\n');
+}
+
 module.exports = {
   exportRepoProblems, uploadLedgerPath, knownProgramId, assessCreate, planCreate, renderCreatePlan,
   runCreate, renderCreateResult, recordProgram, githubWriteProblems, runRecord, renderRecordResult,
-  assessInvite, planInvite, renderInvitePlan,
+  assessInvite, planInvite, renderInvitePlan, runInvite, renderInviteResult,
 };

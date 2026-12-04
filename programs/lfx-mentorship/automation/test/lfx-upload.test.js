@@ -5,8 +5,9 @@ const assert = require('node:assert/strict');
 const {
   exportRepoProblems, uploadLedgerPath, knownProgramId, assessCreate, planCreate, renderCreatePlan,
   runCreate, renderCreateResult, recordProgram, githubWriteProblems, runRecord, renderRecordResult,
-  assessInvite, planInvite, renderInvitePlan,
+  assessInvite, planInvite, renderInvitePlan, runInvite, renderInviteResult,
 } = require('../lib/lfx-upload');
+const { LfxHttpError } = require('../lib/lfx-client');
 const { record, TERM_CONFIG } = require('./fixtures/lfx-export');
 const { runManifestPath } = require('../lib/run-manifest');
 
@@ -741,4 +742,120 @@ test('renderInvitePlan: every mentor shown with name, email and LF username, the
 test('renderInvitePlan: an aborted plan prints only its problems', () => {
   assert.equal(renderInvitePlan({ problems: ['No.'], assessments: [] }, { env: DEV, apply: false }),
     'LFX invite (dev) stopped before doing anything:\n  - No.');
+});
+
+// ── runInvite: invite --apply ──
+function invitingLfx(events, errors = {}) {
+  return {
+    async invite(id, lfid) {
+      events.push(['invite', id, lfid]);
+      if (errors[lfid]) throw errors[lfid];
+    },
+  };
+}
+
+const approved = (mentors, overrides = {}) => ({ issue: 12, action: 'invite', id: ID_A, mentors, ...overrides });
+const m = (lfid, state = 'invite') => ({ name: lfid, email: `${lfid}@example.org`, lfid, state });
+
+function inviteRunDeps(events, { errors = {}, status = 'Posted to LFX', ...overrides } = {}) {
+  const gh = recordGh({ status });
+  const ledger = loggingLedger(events);
+  const deps = { lfx: invitingLfx(events, errors), ledger, gh, board: BOARD, sleep: noSleep, now: NOW, ...overrides };
+  return { deps, gh, ledger };
+}
+
+test('runInvite: card to LFX Approved, an intent line and the invite per mentor, then Mentors added', async () => {
+  const events = [];
+  const { deps, gh, ledger } = inviteRunDeps(events);
+  const plan = { problems: [], assessments: [approved([m('ada'), m('bob', 'member'), m('cy', 'not on --allow-lfid')])] };
+  const result = await runInvite(plan, deps);
+  assert.deepEqual(result, { stopped: null, outcomes: [{
+    issue: 12, id: ID_A, invites: [{ lfid: 'ada', result: 'invited' }],
+    complete: true, card: 'moved to Mentors added',
+  }] });
+  assert.deepEqual(events, [['ledger', 'invite-intent'], ['invite', ID_A, 'ada'], ['ledger', 'invited']]);
+  assert.deepEqual(ledger.lines.map((r) => [r.type, r.issue, r.id, r.lfid]), [
+    ['invite-intent', 12, ID_A, 'ada'], ['invited', 12, ID_A, 'ada'],
+  ]);
+  assert.deepEqual(gh.calls.filter((c) => c[0] === 'setFields').map((c) => c[2]), ['LFX Approved', 'Mentors added']);
+  assert.equal(gh.calls.filter((c) => c[0] === 'setTextField').length, 0);
+});
+
+const httpError = (status) => new LfxHttpError({ method: 'POST', path: '/members', status, body: 'nope' });
+
+test('runInvite: a username LFX rejects is reported and the run goes on; the card waits at LFX Approved', async () => {
+  const events = [];
+  const { deps, gh, ledger } = inviteRunDeps(events, { errors: { bad: httpError(422) } });
+  const plan = { problems: [], assessments: [approved([m('bad'), m('ada')])] };
+  const result = await runInvite(plan, deps);
+  assert.equal(result.stopped, null);
+  assert.deepEqual(result.outcomes[0].invites, [
+    { lfid: 'bad', result: 'rejected: POST /members -> HTTP 422: nope' },
+    { lfid: 'ada', result: 'invited' },
+  ]);
+  assert.equal(result.outcomes[0].complete, false);
+  assert.equal(result.outcomes[0].card, 'left at LFX Approved: not every mentor is invited');
+  assert.deepEqual(ledger.lines.map((r) => [r.type, r.lfid]), [
+    ['invite-intent', 'bad'], ['invite-rejected', 'bad'], ['invite-intent', 'ada'], ['invited', 'ada'],
+  ]);
+  assert.deepEqual(gh.calls.filter((c) => c[0] === 'setFields').map((c) => c[2]), ['LFX Approved']);
+});
+
+test('runInvite: auth, server and network errors stop the run, leaving the intent line', async () => {
+  for (const error of [httpError(401), httpError(403), httpError(503), new Error('POST /members failed: socket hang up')]) {
+    const events = [];
+    const { deps, ledger } = inviteRunDeps(events, { errors: { ada: error } });
+    const plan = { problems: [], assessments: [approved([m('ada'), m('bob')]), approved([m('cy')], { issue: 13, id: ID_B })] };
+    const result = await runInvite(plan, deps);
+    assert.deepEqual(result.stopped, { issue: 12, lfid: 'ada', error: error.message }, error.message);
+    assert.deepEqual(ledger.lines.map((r) => [r.type, r.lfid]), [['invite-intent', 'ada']]);
+    assert.deepEqual(events.filter((e) => e[0] === 'invite').map((e) => e[2]), ['ada']);
+  }
+});
+
+test('runInvite: an invalid or unclear mentor holds the card at LFX Approved', async () => {
+  for (const state of ['invalid lfid', 'unclear']) {
+    const events = [];
+    const { deps } = inviteRunDeps(events);
+    const result = await runInvite({ problems: [], assessments: [approved([m('ada'), m('dan', state)])] }, deps);
+    assert.equal(result.outcomes[0].complete, false, state);
+    assert.equal(result.outcomes[0].card, 'left at LFX Approved: not every mentor is invited', state);
+  }
+});
+
+test('assessInvite: a mentor LFX rejected last time is due an invite again; a later dangling intent is not', async () => {
+  const lines = (...types) => types.map((type) => ({ type, issue: 12, id: ID_A, lfid: 'ada' }));
+  const state = async (ledger) => (await assessInvite(inviteInputs({ ledger }))).mentors[0].state;
+  assert.equal(await state(lines('invite-intent', 'invite-rejected')), 'invite');
+  assert.equal(await state(lines('invite-intent', 'invite-rejected', 'invite-intent')), 'unclear');
+});
+
+test('runInvite: with --no-github the board is never touched', async () => {
+  const events = [];
+  const { deps } = inviteRunDeps(events, { gh: null, board: null });
+  const result = await runInvite({ problems: [], assessments: [approved([m('ada')])] }, deps);
+  assert.equal(result.outcomes[0].card, 'not updated (--no-github)');
+  assert.deepEqual(result.outcomes[0].invites, [{ lfid: 'ada', result: 'invited' }]);
+});
+
+test('renderInviteResult: per program, each invite and the card; where a run stopped', () => {
+  const outcomes = [
+    { issue: 12, id: ID_A, complete: false, card: 'left at LFX Approved: not every mentor is invited', invites: [
+      { lfid: 'bad', result: 'rejected: HTTP 422' }, { lfid: 'ada', result: 'invited' },
+    ] },
+    { issue: 13, id: ID_B, complete: true, card: 'moved to Mentors added', invites: [] },
+  ];
+  assert.equal(renderInviteResult({ stopped: null, outcomes }), [
+    `  #12 ${ID_A}`,
+    '               rejected: HTTP 422 (bad)',
+    '               invited ada',
+    '               card left at LFX Approved: not every mentor is invited',
+    `  #13 ${ID_B}`,
+    '               nobody left to invite',
+    '               card moved to Mentors added',
+  ].join('\n'));
+  assert.equal(renderInviteResult({ stopped: { issue: 14, lfid: 'cy', error: 'HTTP 503' }, outcomes: [] }), [
+    'Stopped at #14 while inviting cy: HTTP 503',
+    'An invitation to cy may or may not have gone out. The next run lists cy as unclear and never retries it; check LFX. Nothing after it was attempted.',
+  ].join('\n'));
 });
