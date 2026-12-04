@@ -13,9 +13,11 @@
 
 const path = require('node:path');
 const { RUNS_DIR } = require('./run-manifest');
-const { parseRecordedLfxUrl } = require('./lfx-url');
-const { programIdFromUrl } = require('./lfx-routes');
+const { parseRecordedLfxUrl, isProgramUrl, programUrlPrefixes } = require('./lfx-url');
+const { programIdFromUrl, programUrl } = require('./lfx-routes');
 const { buildProgram } = require('./lfx-program');
+const { readStatusWithRetry, shouldUploaderAdvance } = require('./board');
+const { getGlobalApprovers } = require('./approvers');
 const { findProject } = require('./projects');
 const { resolveLogo } = require('./artwork');
 
@@ -244,7 +246,95 @@ function renderCreateResult({ stopped, outcomes }) {
   return lines.join('\n');
 }
 
+const POSTED = 'Posted to LFX';
+
+// Move the issue's card forward to `target` when the board allows it
+// (lib/board.js shouldUploaderAdvance), and fill the LFX URL field if the board
+// has one. board is null when this repository has no board configured.
+async function updateCard({ issue, url, target, gh, board, sleep }) {
+  if (!board) return { card: 'no board configured', field: 'no board configured' };
+  const { nodeId } = await gh.getIssue({ number: issue });
+  const { itemId } = await gh.addToBoard({ contentId: nodeId });
+  const { currentStatus, readFailed } = await readStatusWithRetry(() => gh.readStatus({ itemId }), { sleep });
+  let card = readFailed ? 'left (status unreadable)' : (currentStatus ? `left in ${currentStatus}` : 'left with no status');
+  if (shouldUploaderAdvance(currentStatus, target, readFailed)) {
+    await gh.setFields({ itemId, status: target });
+    card = `moved to ${target}`;
+  }
+  if (!board.lfxUrlFieldId) return { card, field: 'no LFX URL field on the board' };
+  await gh.setTextField({ itemId, fieldId: board.lfxUrlFieldId, text: url });
+  return { card, field: 'set' };
+}
+
+// Poll the issue until the bot's record shows `url`; false if it never does.
+async function waitForRecord({ issue, url, gh, sleep, waitTries, waitMs }) {
+  for (let i = 0; i < waitTries; i++) {
+    await sleep(waitMs);
+    if (parseRecordedLfxUrl(await gh.listComments({ number: issue })) === url) return true;
+  }
+  return false;
+}
+
+// Record one program on its proposal issue through the existing /lfx-url
+// command, then update its card. The bot's comment is the record: this posts
+// the command and waits for the bot, never writes the record itself.
+async function recordProgram({ issue, id, env, gh, board, sleep, waitTries = 10, waitMs = 3000 }) {
+  if (!env.siteBase) {
+    return { issue, id, recorded: 'no', note: `The LFX ${env.name} site URL is not configured in lib/lfx-routes.js, so this program can't be recorded yet.` };
+  }
+  const url = programUrl(env, id);
+  if (!isProgramUrl(programUrlPrefixes(env.repo), url)) {
+    return { issue, id, recorded: 'no', note: `${env.repo} does not accept ${url} (PROGRAM_URL_PREFIXES in lib/lfx-url.js).` };
+  }
+  const existing = parseRecordedLfxUrl(await gh.listComments({ number: issue }));
+  if (existing && existing !== url) {
+    return { issue, id, url, recorded: 'no', note: `#${issue} already records a different LFX URL (${existing}); not changing it.` };
+  }
+  let recorded = 'already';
+  if (!existing) {
+    await gh.postComment({ number: issue, body: `/lfx-url ${url}` });
+    if (!(await waitForRecord({ issue, url, gh, sleep, waitTries, waitMs }))) {
+      return { issue, id, url, recorded: 'posted, no bot record yet',
+        note: `Check #${issue}: the /lfx-url workflow may have rejected the command or still be running.` };
+    }
+    recorded = 'posted';
+  }
+  const card = await updateCard({ issue, url, target: POSTED, gh, board, sleep });
+  return { issue, id, url, recorded, ...card };
+}
+
+// Before any /lfx-url is posted: the workflow only accepts it from a global
+// approver, so a run as anyone else would only collect refusals.
+function githubWriteProblems({ ghLogin, approversYaml }) {
+  if (getGlobalApprovers(approversYaml).includes(String(ghLogin || '').toLowerCase())) return [];
+  return [`gh is logged in as ${ghLogin}, who is not a global approver in approvers.yml; the /lfx-url workflow would refuse the commands.`];
+}
+
+// The GitHub side of create, for every program that has an id: those that
+// already existed and those this run created. One at a time, each waiting for
+// its bot record, so the /lfx-url runs don't pile up.
+async function runRecord({ plan, result, recordOne = recordProgram, ...deps }) {
+  const createdIds = new Map(result.outcomes.filter((o) => o.created).map((o) => [o.issue, o.id]));
+  const records = [];
+  for (const a of plan.assessments) {
+    const id = a.action === 'exists' ? a.id : createdIds.get(a.issue);
+    if (id) records.push(await recordOne({ ...deps, issue: a.issue, id }));
+  }
+  return records;
+}
+
+// The GitHub side of a create run, as text.
+function renderRecordResult(records) {
+  return records.map((r) => {
+    const fieldText = r.field === 'set' ? 'LFX URL field set' : r.field;
+    if (r.recorded === 'posted') return `  #${r.issue} recorded ${r.url}; card ${r.card}; ${fieldText}`;
+    if (r.recorded === 'already') return `  #${r.issue} already recorded ${r.url}; card ${r.card}; ${fieldText}`;
+    if (r.recorded === 'no') return `  #${r.issue} not recorded (${r.id}): ${r.note}`;
+    return `  #${r.issue} posted /lfx-url ${r.url}, no bot record yet: ${r.note}`;
+  }).join('\n');
+}
+
 module.exports = {
   exportRepoProblems, uploadLedgerPath, knownProgramId, assessCreate, planCreate, renderCreatePlan,
-  runCreate, renderCreateResult,
+  runCreate, renderCreateResult, recordProgram, githubWriteProblems, runRecord, renderRecordResult,
 };

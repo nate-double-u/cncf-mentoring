@@ -4,7 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const {
   exportRepoProblems, uploadLedgerPath, knownProgramId, assessCreate, planCreate, renderCreatePlan,
-  runCreate, renderCreateResult,
+  runCreate, renderCreateResult, recordProgram, githubWriteProblems, runRecord, renderRecordResult,
 } = require('../lib/lfx-upload');
 const { record, TERM_CONFIG } = require('./fixtures/lfx-export');
 const { runManifestPath } = require('../lib/run-manifest');
@@ -447,4 +447,158 @@ test('renderCreateResult: what was written, and where a run stopped', () => {
 test('renderCreateResult: a program created without a usable logo reads plainly', () => {
   assert.equal(renderCreateResult({ stopped: null, outcomes: [{ issue: 12, id: ID_B, created: true, logo: 'needs logo: No artwork for A in cncf/artwork.' }] }),
     `  #12 created ${ID_B}; needs logo: No artwork for A in cncf/artwork.`);
+});
+
+// ── recordProgram: the GitHub side of create ──
+const PROD_SITE = { name: 'prod', repo: 'cncf/mentoring', siteBase: 'https://mentorship.linuxfoundation.org/programs/' };
+const DEV_NO_SITE = { name: 'dev', repo: 'nate-double-u/cncf-mentoring', siteBase: null };
+const URL_A = `https://mentorship.linuxfoundation.org/programs/${ID_A}`;
+
+// A fake GitHub client for the record step. `comments` is what each
+// listComments call returns, in order (the last one repeats).
+function recordGh({ comments = [[]], status = 'Exported', statusError = null } = {}) {
+  const calls = [];
+  let reads = 0;
+  return {
+    calls,
+    async listComments({ number }) {
+      calls.push(['listComments', number]);
+      return comments[Math.min(reads++, comments.length - 1)];
+    },
+    async postComment({ number, body }) { calls.push(['postComment', number, body]); return { id: 1 }; },
+    async getIssue({ number }) { calls.push(['getIssue', number]); return { number, id: 100 + number, nodeId: `I_${number}` }; },
+    async addToBoard({ contentId }) { calls.push(['addToBoard', contentId]); return { itemId: `PVTI_${contentId}` }; },
+    async readStatus({ itemId }) {
+      calls.push(['readStatus', itemId]);
+      if (statusError) throw statusError;
+      return { node: { fieldValueByName: status ? { name: status } : null } };
+    },
+    async setFields({ itemId, status: s }) { calls.push(['setFields', itemId, s]); },
+    async setTextField({ itemId, fieldId, text }) { calls.push(['setTextField', itemId, fieldId, text]); },
+  };
+}
+
+const BOARD = { lfxUrlFieldId: 'PVTF_lfx' };
+const noSleep = async () => {};
+
+function recordInputs(overrides = {}) {
+  return { issue: 12, id: ID_A, env: PROD_SITE, gh: recordGh(), board: BOARD, sleep: noSleep, ...overrides };
+}
+
+test('recordProgram: without a site URL for the environment, nothing is posted', async () => {
+  const gh = recordGh();
+  const r = await recordProgram(recordInputs({ env: DEV_NO_SITE, gh }));
+  assert.deepEqual(r, { issue: 12, id: ID_A, recorded: 'no', note: 'The LFX dev site URL is not configured in lib/lfx-routes.js, so this program can\'t be recorded yet.' });
+  assert.deepEqual(gh.calls, []);
+});
+
+test('recordProgram: a URL the repository would refuse is never posted', async () => {
+  const gh = recordGh();
+  const env = { name: 'dev', repo: 'nate-double-u/cncf-mentoring', siteBase: 'https://mentorship.dev.example.org/programs/' };
+  const r = await recordProgram(recordInputs({ env, gh }));
+  assert.equal(r.recorded, 'no');
+  assert.equal(r.note, `nate-double-u/cncf-mentoring does not accept https://mentorship.dev.example.org/programs/${ID_A} (PROGRAM_URL_PREFIXES in lib/lfx-url.js).`);
+  assert.deepEqual(gh.calls, []);
+});
+
+test('recordProgram: posts /lfx-url, waits for the bot record, then the card and the LFX URL field', async () => {
+  const gh = recordGh({ comments: [[], [], [botRecord(ID_A)]] });
+  const sleeps = [];
+  const r = await recordProgram(recordInputs({ gh, sleep: async (ms) => sleeps.push(ms) }));
+  assert.deepEqual(r, { issue: 12, id: ID_A, url: URL_A, recorded: 'posted', card: 'moved to Posted to LFX', field: 'set' });
+  assert.deepEqual(gh.calls, [
+    ['listComments', 12],
+    ['postComment', 12, `/lfx-url ${URL_A}`],
+    ['listComments', 12],
+    ['listComments', 12],
+    ['getIssue', 12],
+    ['addToBoard', 'I_12'],
+    ['readStatus', 'PVTI_I_12'],
+    ['setFields', 'PVTI_I_12', 'Posted to LFX'],
+    ['setTextField', 'PVTI_I_12', 'PVTF_lfx', URL_A],
+  ]);
+  assert.equal(sleeps.length, 2);
+});
+
+test('recordProgram: no bot record within the wait leaves the card alone and says to check the issue', async () => {
+  const gh = recordGh({ comments: [[]] });
+  const r = await recordProgram(recordInputs({ gh, waitTries: 3 }));
+  assert.deepEqual(r, { issue: 12, id: ID_A, url: URL_A, recorded: 'posted, no bot record yet',
+    note: 'Check #12: the /lfx-url workflow may have rejected the command or still be running.' });
+  assert.deepEqual(gh.calls.map((c) => c[0]), ['listComments', 'postComment', 'listComments', 'listComments', 'listComments']);
+});
+
+test('recordProgram: an issue that already records this URL gets no new command', async () => {
+  const gh = recordGh({ comments: [[botRecord(ID_A)]] });
+  const r = await recordProgram(recordInputs({ gh }));
+  assert.equal(r.recorded, 'already');
+  assert.deepEqual(gh.calls.map((c) => c[0]), ['listComments', 'getIssue', 'addToBoard', 'readStatus', 'setFields', 'setTextField']);
+});
+
+test('recordProgram: an issue recording a different URL is reported and left alone', async () => {
+  const gh = recordGh({ comments: [[botRecord(ID_B)]] });
+  const r = await recordProgram(recordInputs({ gh }));
+  assert.deepEqual(r, { issue: 12, id: ID_A, url: URL_A, recorded: 'no',
+    note: `#12 already records a different LFX URL (https://mentorship.linuxfoundation.org/programs/${ID_B}); not changing it.` });
+  assert.deepEqual(gh.calls.map((c) => c[0]), ['listComments']);
+});
+
+test('recordProgram: card and field edge cases', async () => {
+  const recorded = [[botRecord(ID_A)]];
+  const run = async (ghOpts, overrides = {}) => {
+    const gh = recordGh({ comments: recorded, ...ghOpts });
+    const r = await recordProgram(recordInputs({ gh, ...overrides }));
+    return { card: r.card, field: r.field, calls: gh.calls.map((c) => c[0]).filter((c) => c === 'setFields' || c === 'setTextField') };
+  };
+  assert.deepEqual(await run({ status: 'Mentors listed' }), { card: 'left in Mentors listed', field: 'set', calls: ['setTextField'] });
+  assert.deepEqual(await run({ statusError: new Error('boom') }), { card: 'left (status unreadable)', field: 'set', calls: ['setTextField'] });
+  assert.deepEqual(await run({}, { board: null }), { card: 'no board configured', field: 'no board configured', calls: [] });
+  assert.deepEqual(await run({}, { board: { lfxUrlFieldId: null } }),
+    { card: 'moved to Posted to LFX', field: 'no LFX URL field on the board', calls: ['setFields'] });
+});
+
+// ── githubWriteProblems and runRecord ──
+const APPROVERS_YAML = 'global_approvers:\n  - nate-double-u\n  - "@Other"\nprojects: {}\n';
+
+test('githubWriteProblems: the gh login must be a global approver, or /lfx-url would be refused', () => {
+  assert.deepEqual(githubWriteProblems({ ghLogin: 'Nate-Double-U', approversYaml: APPROVERS_YAML }), []);
+  assert.deepEqual(githubWriteProblems({ ghLogin: 'someone', approversYaml: APPROVERS_YAML }), [
+    'gh is logged in as someone, who is not a global approver in approvers.yml; the /lfx-url workflow would refuse the commands.',
+  ]);
+});
+
+test('runRecord: records every program with an id, one at a time, created ones included', async () => {
+  const plan = { problems: [], assessments: [
+    { issue: 12, action: 'create' },
+    { issue: 14, action: 'exists', id: ID_C, source: 'ledger' },
+    { issue: 15, action: 'blocked' },
+  ] };
+  const result = { stopped: null, outcomes: [{ issue: 12, id: ID_B, created: true, logo: 'uploaded' }] };
+  const seen = [];
+  const gh = recordGh({ comments: [[]] });
+  const records = await runRecord({ plan, result, env: DEV_NO_SITE, gh, board: BOARD, sleep: noSleep,
+    recordOne: async (args) => { seen.push([args.issue, args.id]); return { issue: args.issue, id: args.id, recorded: 'no' }; } });
+  assert.deepEqual(seen, [[12, ID_B], [14, ID_C]]);
+  assert.equal(records.length, 2);
+});
+
+test('renderRecordResult: one line per program', () => {
+  const records = [
+    { issue: 12, id: ID_A, url: URL_A, recorded: 'posted', card: 'moved to Posted to LFX', field: 'set' },
+    { issue: 13, id: ID_A, url: URL_A, recorded: 'already', card: 'left in LFX Approved', field: 'no LFX URL field on the board' },
+    { issue: 14, id: ID_B, recorded: 'no', note: 'The LFX dev site URL is not configured in lib/lfx-routes.js, so this program can\'t be recorded yet.' },
+    { issue: 15, id: ID_C, url: URL_A, recorded: 'posted, no bot record yet', note: 'Check #15: the /lfx-url workflow may have rejected the command or still be running.' },
+  ];
+  assert.equal(renderRecordResult(records), [
+    `  #12 recorded ${URL_A}; card moved to Posted to LFX; LFX URL field set`,
+    `  #13 already recorded ${URL_A}; card left in LFX Approved; no LFX URL field on the board`,
+    `  #14 not recorded (${ID_B}): The LFX dev site URL is not configured in lib/lfx-routes.js, so this program can't be recorded yet.`,
+    `  #15 posted /lfx-url ${URL_A}, no bot record yet: Check #15: the /lfx-url workflow may have rejected the command or still be running.`,
+  ].join('\n'));
+});
+
+test('recordProgram: a card with no status is left alone and says so', async () => {
+  const gh = recordGh({ comments: [[botRecord(ID_A)]], status: null });
+  const r = await recordProgram(recordInputs({ gh }));
+  assert.equal(r.card, 'left with no status');
 });
