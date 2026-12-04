@@ -1,0 +1,145 @@
+'use strict';
+
+const { UUID_PATTERN } = require('./lfx-url');
+
+// Every LFX-specific detail the uploader depends on lives in this one module:
+// the environment table, API paths, and the response fields it reads. LFX APIs
+// carry no contract-stability guarantee, so when a route or a response shape
+// changes, the fix belongs here and nowhere else.
+
+// ── Environments ────────────────────────────────────────────────────────────
+// Each environment is bound to exactly one GitHub repository, so a run can
+// never pair a dev LFX login with prod issues (or the reverse). lib/lfx-auth.js
+// compares `issuer` and `audience` to the token's claims by exact string.
+// storeArgs picks the lfx CLI credential store the token is read from.
+// writesEnabled: production writes stay off until they are deliberately turned
+// on in a reviewed change; reads (dry runs) work everywhere.
+// siteBase: where program pages live. The dev site URL is not known yet; while
+// it is null, dev programs can be created but not recorded on GitHub.
+const ENVIRONMENTS = {
+  dev: {
+    name: 'dev',
+    lfxEnvironment: 'development',
+    storeArgs: ['--insecure-storage'],
+    issuer: 'https://linuxfoundation-dev.auth0.com/',
+    audience: 'https://lfx-api.dev.v2.cluster.linuxfound.info/',
+    apiBase: 'https://lfx-api.dev.v2.cluster.linuxfound.info',
+    siteBase: null,
+    repo: 'nate-double-u/cncf-mentoring',
+    writesEnabled: true,
+  },
+  prod: {
+    name: 'prod',
+    lfxEnvironment: 'production',
+    storeArgs: [],
+    issuer: 'https://sso.linuxfoundation.org/',
+    audience: 'https://lfx-api.v2.cluster.lfx.dev/',
+    apiBase: 'https://lfx-api.v2.cluster.lfx.dev',
+    siteBase: 'https://mentorship.linuxfoundation.org/programs/',
+    repo: 'cncf/mentoring',
+    writesEnabled: false,
+  },
+};
+
+function getEnvironment(name) {
+  const env = Object.hasOwn(ENVIRONMENTS, String(name)) ? ENVIRONMENTS[name] : null;
+  if (!env) {
+    throw new Error(`Unknown --env "${name}" (want one of: ${Object.keys(ENVIRONMENTS).join(', ')})`);
+  }
+  return env;
+}
+
+// ── Paths ───────────────────────────────────────────────────────────────────
+const PROGRAM_ID_RE = new RegExp(`^${UUID_PATTERN}$`);
+
+function programId(id) {
+  if (!PROGRAM_ID_RE.test(String(id))) throw new Error(`Not an LFX program id: ${id}`);
+  return String(id);
+}
+
+const enc = encodeURIComponent;
+
+const paths = {
+  // Query service (from the lfx-v2-query-service design, used by `lfx query-svc`).
+  projectBySlug: (slug) => `/query/resources?v=1&type=project&filters_all=${enc(`slug:${slug}`)}&page_size=10`,
+  me: () => '/mentorship/v1/me',
+  nameAvailability: (name) => `/mentorship/v1/programs/name-availability?name=${enc(name)}`,
+  createProgram: () => '/mentorship/v1/programs',
+  program: (id) => `/mentorship/v1/programs/${programId(id)}`,
+  logoUpload: (id) => `/mentorship/v1/programs/${programId(id)}/logo-upload`,
+  members: (id) => `/mentorship/v1/programs/${programId(id)}/members`,
+};
+
+// Request body for a mentor invite (from the LFX platform dev's example).
+function inviteBody(lfid) {
+  return { lfid, member_type: 'mentor' };
+}
+
+// ── Response pickers ────────────────────────────────────────────────────────
+// Each returns null (or []) for a shape it doesn't recognize, so a changed
+// response surfaces as a clear error instead of a wrong value.
+
+// Query service, observed on LFX dev: { resources: [{ id: "project:<uid>", data: {...} }] }.
+// Every matching project uid; the caller requires exactly one.
+function pickProjectUids(resp) {
+  const list = resp && Array.isArray(resp.resources) ? resp.resources : [];
+  return list.map((r) => {
+    if (r && r.data && r.data.uid) return String(r.data.uid);
+    const id = String((r && r.id) || '');
+    return id.startsWith('project:') ? id.slice('project:'.length) : null;
+  }).filter(Boolean);
+}
+
+// UNCONFIRMED: { available: boolean }.
+function pickNameAvailable(resp) {
+  return resp && typeof resp.available === 'boolean' ? resp.available : null;
+}
+
+// UNCONFIRMED: create returns { id, status: "pending" }.
+function pickProgramId(resp) {
+  return resp && PROGRAM_ID_RE.test(String(resp.id)) ? String(resp.id) : null;
+}
+
+// UNCONFIRMED: { status }.
+function pickProgramStatus(resp) {
+  return resp && typeof resp.status === 'string' ? resp.status.toLowerCase() : null;
+}
+
+// UNCONFIRMED: the status meaning "approved by LFX".
+function isApproved(status) {
+  return status === 'approved';
+}
+
+// UNCONFIRMED: members as { data: [{ lfid }] } (list endpoints observed on dev use { data, meta }).
+function pickMemberLfids(resp) {
+  if (!resp || !Array.isArray(resp.data)) return null;
+  return resp.data.map((m) => m && m.lfid).filter(Boolean).map((s) => String(s).toLowerCase());
+}
+
+// ── Program URLs ────────────────────────────────────────────────────────────
+function programUrl(env, id) {
+  if (!env.siteBase) throw new Error(`The LFX ${env.name} site URL is not configured in lib/lfx-routes.js.`);
+  return `${env.siteBase}${programId(id)}`;
+}
+
+// The program id is the UUID that ends a program URL.
+const URL_ID_RE = new RegExp(`/(${UUID_PATTERN})$`);
+
+function programIdFromUrl(url) {
+  const m = String(url || '').match(URL_ID_RE);
+  return m ? m[1] : null;
+}
+
+module.exports = {
+  getEnvironment,
+  programUrl,
+  programIdFromUrl,
+  paths,
+  inviteBody,
+  pickProjectUids,
+  pickNameAvailable,
+  pickProgramId,
+  pickProgramStatus,
+  isApproved,
+  pickMemberLfids,
+};
