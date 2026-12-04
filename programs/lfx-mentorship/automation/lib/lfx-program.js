@@ -13,6 +13,7 @@ const { termIdentity } = require('./term');
 const { markdownToHtml } = require('./markdown-html');
 const { LFX_TITLE_MAX } = require('./title');
 const { validateCustomPrerequisite, validateCodingChallenge } = require('./validate');
+const { TOGGLE_KEYS } = require('./prerequisites');
 
 function scheduleEntry(termConfig, key) {
   return termConfig.schedule.find((e) => e.key === key) || {};
@@ -80,9 +81,6 @@ function customPrerequisite(custom, problems) {
   return { name, description, required: true, requireFile: custom.file_upload };
 }
 
-// The standard toggles, in the order the proposal form lists them.
-const TOGGLES = ['resume', 'cover_letter', 'school_enrollment', 'participation_permission', 'coding_challenge'];
-
 const CODING_CHALLENGE_PROBLEMS = {
   'url-missing': () => 'The coding challenge has no URL.',
   'url-invalid': (e) => `The coding challenge URL "${e.value}" is not a valid URL.`,
@@ -116,7 +114,7 @@ function coursePrerequisite(course, lfc102Required, problems) {
 
 // Toggles first (form order), then the custom prerequisite, then standing courses.
 function prerequisites(chosen, { lfc102Required, toggleCopy }, problems) {
-  const toggles = TOGGLES.filter((key) => chosen[key] === true)
+  const toggles = TOGGLE_KEYS.filter((key) => chosen[key] === true)
     .map((key) => togglePrerequisite(key, chosen, toggleCopy, problems));
   const custom = chosen.custom ? [customPrerequisite(chosen.custom, problems)] : [];
   const courses = (chosen.standard_courses || []).map((course) => coursePrerequisite(course, lfc102Required, problems));

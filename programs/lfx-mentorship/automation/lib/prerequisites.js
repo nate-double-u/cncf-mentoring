@@ -32,4 +32,8 @@ function standardPrerequisites() {
   return [{ ...INCLUSIVE_COMMUNITY }];
 }
 
-module.exports = { INCLUSIVE_COMMUNITY, standardPrerequisites };
+// The standard prerequisite toggles, as keyed in lfx-export.json, in the order
+// the proposal form lists them.
+const TOGGLE_KEYS = ['resume', 'cover_letter', 'school_enrollment', 'participation_permission', 'coding_challenge'];
+
+module.exports = { INCLUSIVE_COMMUNITY, standardPrerequisites, TOGGLE_KEYS };
