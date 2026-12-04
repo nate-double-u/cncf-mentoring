@@ -271,7 +271,10 @@ the existing branch if the previous PR wasn't merged).
    `Exported` and open. The URL must be a full LFX Mentorship program URL
    (`https://mentorship.linuxfoundation.org/programs/<id>`, or the legacy
    `https://mentorship.lfx.linuxfoundation.org/project/<id>`); anything else is
-   rejected, so the card only advances on a real program URL. A closed proposal
+   rejected, so the card only advances on a real program URL. Each repository
+   accepts only its own LFX environment's URLs (`PROGRAM_URL_PREFIXES` in
+   `lib/lfx-url.js`); the dev fork accepts none until its LFX dev site URL is
+   added there. A closed proposal
    is rejected too (reopen it first) — a withdrawn program should not be posted.
    The term's export must already be **merged to `main`** (step 2): `/lfx-url`
    fills the merged files, so a command run while the export PR is still open is

@@ -15,16 +15,39 @@ const RECORD_RE = /LFX URL recorded from @[A-Za-z0-9-]+:\s*(\S+)/g;
 // (lib/lfx-routes.js), which builds and parses the same program ids.
 const UUID_PATTERN = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
 
-// The accepted shapes of an LFX Mentorship program URL. There are two:
-// the legacy site, https://mentorship.lfx.linuxfoundation.org/project/<uuid>
-// (every URL recorded in previous terms), and the new site it moved to in
-// October 2026, https://mentorship.linuxfoundation.org/programs/<uuid>. The
-// program UUID is the same on both. Anything else (the bare host, other LFX
-// products, a mistyped id) is not a program URL. If LFX ever changes this
-// shape again, update this one pattern.
-const LFX_PROGRAM_URL_RE = new RegExp(
-  `^https://(?:mentorship\\.lfx\\.linuxfoundation\\.org/project|mentorship\\.linuxfoundation\\.org/programs)/${UUID_PATTERN}$`,
-);
+// The program URL prefixes each repository's /lfx-url accepts; the program id
+// (a UUID) must follow directly, with nothing after it. Production has two: the
+// new site (since October 2026) and the legacy one, which every URL recorded in
+// earlier terms uses. If LFX changes the URL shape again, update this table.
+// Each repository is bound to one LFX environment (lib/lfx-routes.js), so a
+// dev URL can't be recorded in prod or the reverse. The dev fork's list stays
+// empty until the LFX dev site URL is known; a repository not listed here
+// accepts no URL at all.
+const PROGRAM_URL_PREFIXES = {
+  'cncf/mentoring': [
+    'https://mentorship.linuxfoundation.org/programs/',
+    'https://mentorship.lfx.linuxfoundation.org/project/',
+  ],
+  'nate-double-u/cncf-mentoring': [],
+};
+
+function programUrlPrefixes(repo) {
+  return Object.hasOwn(PROGRAM_URL_PREFIXES, String(repo)) ? PROGRAM_URL_PREFIXES[repo] : [];
+}
+
+// The repository's accepted shapes, rendered for a bot reply.
+function expectedProgramUrls(repo) {
+  return programUrlPrefixes(repo).map((prefix) => `\`${prefix}<id>\``).join(' or ');
+}
+
+const UUID_RE = new RegExp(`^${UUID_PATTERN}$`);
+
+// true when url is one of the prefixes followed directly by a program id.
+// Prefixes are compared as plain strings, never as patterns.
+function isProgramUrl(prefixes, url) {
+  const u = String(url || '');
+  return (prefixes || []).some((prefix) => u.startsWith(prefix) && UUID_RE.test(u.slice(prefix.length)));
+}
 
 // The canonical recorded-URL comment body. A leading '@' on the user is
 // normalized away so the phrasing is stable.
@@ -56,7 +79,9 @@ function parseRecordedLfxUrl(comments) {
 //   'issue-closed' the proposal issue is closed (reopen it to record a URL)
 //   'not-exported' the issue has not been exported yet (no `Exported` label)
 //   'missing-url'  no URL argument was given
-//   'invalid-url'  the argument is not an LFX Mentorship program URL
+//   'no-program-urls' this repository accepts no program URLs (none configured
+//                  in PROGRAM_URL_PREFIXES, e.g. the dev fork until its site is known)
+//   'invalid-url'  the argument is not one of this repository's program URLs
 //
 // repo: the repository the command runs in (owner/name, GITHUB_REPOSITORY).
 // admins: lowercased global-approver handles (approvers.js getGlobalApprovers);
@@ -78,7 +103,8 @@ function lfxUrlDecision({ repo, commenter, admins, currentLabels, arg, closed })
   }
   const url = String(arg || '').trim();
   if (!url) return { ok: false, reason: 'missing-url' };
-  if (!LFX_PROGRAM_URL_RE.test(url)) return { ok: false, reason: 'invalid-url' };
+  if (programUrlPrefixes(repo).length === 0) return { ok: false, reason: 'no-program-urls' };
+  if (!isProgramUrl(programUrlPrefixes(repo), url)) return { ok: false, reason: 'invalid-url' };
 
   return { ok: true, url };
 }
@@ -287,7 +313,7 @@ const LFX_URL_BLOCK_RE = /<!-- lfx-url:start -->[\s\S]*?<!-- lfx-url:end -->/;
 // the characters that would break the [label](url) structure (\ ` [ ]), and
 // neutralize @/# so a crafted name can't inject a mention or issue ref. The '#'
 // pass runs before '@' so the '#' inside the generated '&#64;' entity is left
-// alone. URLs are validated upstream (LFX_PROGRAM_URL_RE), so only the label
+// alone. URLs are validated upstream (isProgramUrl), so only the label
 // needs escaping.
 function escapeLinkLabel(s) {
   return String(s == null ? '' : s)
@@ -378,6 +404,8 @@ module.exports = {
   changedRecordedPrograms, programCountLabel,
   populateRecordedUrls, upsertLfxUrlBlock, stripLfxUrlBlock,
   exportChangeLabel, renderExportChangeBody, exportInclusionComment,
-  LFX_PROGRAM_URL_RE,
+  isProgramUrl,
+  programUrlPrefixes,
+  expectedProgramUrls,
   UUID_PATTERN,
 };

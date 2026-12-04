@@ -114,12 +114,20 @@ test('pickMemberLfids: lowercased lfids from { data: [...] }, else null', () => 
   assert.equal(routes.pickMemberLfids(null), null);
 });
 
-const { LFX_PROGRAM_URL_RE } = require('../lib/lfx-url');
+const { isProgramUrl, programUrlPrefixes } = require('../lib/lfx-url');
 
 test('programUrl: a prod program URL is one /lfx-url accepts', () => {
   const url = routes.programUrl(routes.getEnvironment('prod'), ID);
   assert.equal(url, `https://mentorship.linuxfoundation.org/programs/${ID}`);
-  assert.match(url, LFX_PROGRAM_URL_RE);
+  assert.ok(isProgramUrl(programUrlPrefixes('cncf/mentoring'), url));
+});
+
+test('programUrl: every environment with a site URL builds URLs its own repository accepts', () => {
+  for (const name of ['dev', 'prod']) {
+    const env = routes.getEnvironment(name);
+    if (!env.siteBase) continue; // dev: not known yet
+    assert.ok(isProgramUrl(programUrlPrefixes(env.repo), routes.programUrl(env, ID)), name);
+  }
 });
 
 test('programUrl: refuses while the environment has no site URL configured', () => {

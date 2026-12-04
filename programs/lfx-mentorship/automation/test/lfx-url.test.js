@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const {
-  recordedLfxUrlComment, parseRecordedLfxUrl, lfxUrlDecision, findExportedProgram,
+  recordedLfxUrlComment, parseRecordedLfxUrl, lfxUrlDecision, isProgramUrl, expectedProgramUrls, findExportedProgram,
   exportTermLabel, readExports, locateExportedProgram, termMismatchWarning,
   recordedPrograms, renderRecordedIssues, recordedUrlNextSteps, populateRecordedUrls,
   changedRecordedPrograms, programCountLabel, upsertLfxUrlBlock, stripLfxUrlBlock,
@@ -170,6 +170,34 @@ test('lfxUrlDecision: a UUID with a wrong-length group is rejected', () => {
       lfxUrlDecision({ repo: PROD_REPO, commenter: 'natedoubleu', admins, currentLabels: ['Exported'], arg }),
       { ok: false, reason: 'invalid-url' }, arg);
   }
+});
+
+// Each repository accepts only its own environment's program URLs. The dev fork
+// has none until the LFX dev site URL is known; an unlisted repo has none.
+test('lfxUrlDecision: a repository with no configured program URLs rejects every URL', () => {
+  for (const repo of ['nate-double-u/cncf-mentoring', 'someone/fork', undefined]) {
+    assert.deepEqual(
+      lfxUrlDecision({ repo, commenter: 'natedoubleu', admins, currentLabels: ['Exported'], arg: LFX }),
+      { ok: false, reason: 'no-program-urls' }, String(repo));
+  }
+});
+
+test('isProgramUrl: a listed prefix followed directly by a program id, and nothing else', () => {
+  const id = '005db8db-7efe-4433-9605-91d14174c72c';
+  const dev = ['https://mentorship.dev.example.org/programs/'];
+  assert.equal(isProgramUrl(dev, `https://mentorship.dev.example.org/programs/${id}`), true);
+  assert.equal(isProgramUrl(dev, `https://mentorship.linuxfoundation.org/programs/${id}`), false);
+  assert.equal(isProgramUrl(dev, `https://mentorship.dev.example.org/programs/${id}/`), false);
+  assert.equal(isProgramUrl(dev, 'https://mentorship.dev.example.org/programs/not-a-uuid'), false);
+  // A prefix is matched literally: its dots are not wildcards.
+  assert.equal(isProgramUrl(dev, `https://mentorshipXdevXexampleXorg/programs/${id}`), false);
+  assert.equal(isProgramUrl([], `https://mentorship.linuxfoundation.org/programs/${id}`), false);
+});
+
+test('expectedProgramUrls: the accepted shapes for a reply, or empty when there are none', () => {
+  assert.equal(expectedProgramUrls('cncf/mentoring'),
+    '`https://mentorship.linuxfoundation.org/programs/<id>` or `https://mentorship.lfx.linuxfoundation.org/project/<id>`');
+  assert.equal(expectedProgramUrls('nate-double-u/cncf-mentoring'), '');
 });
 
 // ── findExportedProgram: the "export merged to main" guard (§4.3.5, option C) ──

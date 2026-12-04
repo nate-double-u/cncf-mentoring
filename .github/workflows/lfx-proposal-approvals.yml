@@ -54,7 +54,7 @@ jobs:
             const { getGlobalApprovers, getProjectSection, getFallbackHandles, maintainersCanApprove, buildProjectKeys } = _lib('approvers.js');
             const { maintainerApprovalComment, cncfApprovalComment } = _lib('approvals.js');
             const { cncfApproveDecision } = _lib('cncf-approve.js');
-            const { lfxUrlDecision, recordedLfxUrlComment, readExports, locateExportedProgram, exportTermLabel, termMismatchWarning, renderRecordedIssues, recordedUrlNextSteps, changedRecordedPrograms, programCountLabel, populateRecordedUrls, upsertLfxUrlBlock } = _lib('lfx-url.js');
+            const { lfxUrlDecision, expectedProgramUrls, recordedLfxUrlComment, readExports, locateExportedProgram, exportTermLabel, termMismatchWarning, renderRecordedIssues, recordedUrlNextSteps, changedRecordedPrograms, programCountLabel, populateRecordedUrls, upsertLfxUrlBlock } = _lib('lfx-url.js');
             const { termPaths } = _lib('term-paths.js');
             const { buildReadme, renderAcceptedProgramsBody } = _lib('readme.js');
             const { renderTrackingCsv } = _lib('csv.js');
@@ -476,11 +476,15 @@ jobs:
                     '(no `Exported` label). Run the export first.');
                 } else if (decision.reason === 'missing-url') {
                   await reply('❌', 'Usage: `/lfx-url <url>` — include the LFX program URL.');
+                } else if (decision.reason === 'no-program-urls') {
+                  await reply('❌',
+                    `No LFX program URLs are configured for \`${process.env.GITHUB_REPOSITORY}\` ` +
+                    '(PROGRAM_URL_PREFIXES in `programs/lfx-mentorship/automation/lib/lfx-url.js`), ' +
+                    'so `/lfx-url` cannot record a URL here.');
                 } else if (decision.reason === 'invalid-url') {
                   await reply('❌',
                     'That isn\'t an LFX Mentorship program URL. ' +
-                    'Expected `https://mentorship.linuxfoundation.org/programs/<id>` ' +
-                    '(or the legacy `https://mentorship.lfx.linuxfoundation.org/project/<id>`).');
+                    `Expected ${expectedProgramUrls(process.env.GITHUB_REPOSITORY)}.`);
                 }
                 return;
               }
