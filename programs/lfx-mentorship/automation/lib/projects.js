@@ -49,4 +49,17 @@ function lookupProject(yamlText, name) {
   return { slug, org, maturity, hasDotProject };
 }
 
-module.exports = { lookupProject };
+// The whole projects.yml entry for this exact display name (homepage and logo
+// included), or null. Parsed with js-yaml, unlike lookupProject, whose regex
+// behaviour the workflows depend on. Used by the LFX uploader.
+function findProject(yamlText, name) {
+  // Required here, not at the top: lfx-export.yml loads this module for
+  // lookupProject and does not install js-yaml.
+  const yaml = require('js-yaml');
+  const entries = yaml.load(String(yamlText), { schema: yaml.CORE_SCHEMA });
+  if (!Array.isArray(entries)) throw new Error('projects.yml is not a list of projects');
+  if (!name) return null;
+  return entries.find((p) => p && p.name === name) || null;
+}
+
+module.exports = { lookupProject, findProject };
