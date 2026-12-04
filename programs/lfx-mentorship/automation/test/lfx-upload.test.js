@@ -4,6 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const {
   exportRepoProblems, uploadLedgerPath, knownProgramId, assessCreate, planCreate, renderCreatePlan,
+  runCreate, renderCreateResult,
 } = require('../lib/lfx-upload');
 const { record, TERM_CONFIG } = require('./fixtures/lfx-export');
 const { runManifestPath } = require('../lib/run-manifest');
@@ -266,4 +267,184 @@ test('renderCreatePlan: one line per program, problems indented, then a summary'
 test('renderCreatePlan: an aborted plan prints only its problems', () => {
   assert.equal(renderCreatePlan({ problems: ['Bad export.'], assessments: [] }, { env: DEV, apply: false }),
     'LFX create (dev) stopped before doing anything:\n  - Bad export.');
+});
+
+// ── runCreate: create --apply on the LFX side ──
+const NOW = () => '2027-01-28T00:00:00.000Z';
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+
+// An in-memory ledger with the lib/run-manifest.js interface.
+function memLedger(records = []) {
+  const lines = [...records];
+  return { lines, read: () => [...lines], append: (r) => lines.push(r) };
+}
+
+// A fake LFX client for writes; `events` interleaves its calls with the
+// ledger's so the order can be asserted.
+function writeLfx(events, { id = ID_B, createError = null, logoError = null } = {}) {
+  return {
+    async createProgram(payload) {
+      events.push(['createProgram', payload.name]);
+      if (createError) throw createError;
+      return id;
+    },
+    async uploadLogo(programId, bytes, contentType) {
+      events.push(['uploadLogo', programId, bytes.length, contentType]);
+      if (logoError) throw logoError;
+    },
+  };
+}
+
+function writeArtwork(events, { bytes = PNG } = {}) {
+  return {
+    sha: 'abc123',
+    async fetch(path) { events.push(['fetch', path]); return bytes; },
+    async svgToPng(svg) { events.push(['svgToPng', svg.length]); return PNG; },
+  };
+}
+
+function loggingLedger(events, records = []) {
+  const ledger = memLedger(records);
+  return { ...ledger, append: (r) => { events.push(['ledger', r.type]); ledger.append(r); }, lines: ledger.lines };
+}
+
+const toCreate = (overrides = {}) => ({
+  issue: 12, action: 'create', problems: [],
+  payload: { name: 'Prog A' },
+  logo: { path: 'projects/a/icon/color/a.png', format: 'png' },
+  ...overrides,
+});
+
+test('runCreate: intent line, create, id line at once, then the logo', async () => {
+  const events = [];
+  const ledger = loggingLedger(events);
+  const result = await runCreate({ problems: [], assessments: [toCreate()] },
+    { lfx: writeLfx(events), ledger, artwork: writeArtwork(events), now: NOW });
+  assert.deepEqual(events, [
+    ['ledger', 'create-intent'],
+    ['createProgram', 'Prog A'],
+    ['ledger', 'created'],
+    ['fetch', 'projects/a/icon/color/a.png'],
+    ['uploadLogo', ID_B, 4, 'image/png'],
+    ['ledger', 'logo'],
+  ]);
+  assert.deepEqual(ledger.lines, [
+    { type: 'create-intent', issue: 12, name: 'Prog A', at: NOW() },
+    { type: 'created', issue: 12, id: ID_B, at: NOW() },
+    { type: 'logo', issue: 12, id: ID_B, path: 'projects/a/icon/color/a.png', sha: 'abc123', at: NOW() },
+  ]);
+  assert.deepEqual(result, { stopped: null, outcomes: [{ issue: 12, id: ID_B, created: true, logo: 'uploaded' }] });
+});
+
+test('runCreate: a failed create stops the run, leaving its intent line for the next run to explain', async () => {
+  const events = [];
+  const ledger = loggingLedger(events);
+  const plan = { problems: [], assessments: [toCreate(), toCreate({ issue: 13, payload: { name: 'Prog B' } })] };
+  const result = await runCreate(plan, {
+    lfx: writeLfx(events, { createError: new Error('POST /mentorship/v1/programs -> HTTP 503') }),
+    ledger, artwork: writeArtwork(events), now: NOW,
+  });
+  assert.deepEqual(result, {
+    stopped: { issue: 12, error: 'POST /mentorship/v1/programs -> HTTP 503' },
+    outcomes: [],
+  });
+  assert.deepEqual(ledger.lines.map((r) => [r.type, r.issue]), [['create-intent', 12]]);
+  assert.deepEqual(events.filter((e) => e[0] === 'createProgram'), [['createProgram', 'Prog A']]);
+});
+
+test('runCreate: a failed logo upload is reported and the run goes on', async () => {
+  const events = [];
+  const ledger = loggingLedger(events);
+  const plan = { problems: [], assessments: [toCreate(), toCreate({ issue: 13, payload: { name: 'Prog B' } })] };
+  const result = await runCreate(plan, {
+    lfx: writeLfx(events, { logoError: new Error('POST /logo-upload -> HTTP 413') }),
+    ledger, artwork: writeArtwork(events), now: NOW,
+  });
+  assert.equal(result.stopped, null);
+  assert.deepEqual(result.outcomes.map((o) => [o.issue, o.logo]), [
+    [12, 'failed: POST /logo-upload -> HTTP 413'],
+    [13, 'failed: POST /logo-upload -> HTTP 413'],
+  ]);
+  assert.equal(ledger.lines.filter((r) => r.type === 'logo').length, 0);
+});
+
+test('runCreate: no artwork, an oversized file, or an SVG', async () => {
+  const run = async (logo, artworkOpts) => {
+    const events = [];
+    const result = await runCreate({ problems: [], assessments: [toCreate({ logo })] },
+      { lfx: writeLfx(events), ledger: memLedger(), artwork: writeArtwork(events, artworkOpts), now: NOW });
+    return { logo: result.outcomes[0].logo, events: events.filter((e) => e[0] !== 'createProgram') };
+  };
+  assert.deepEqual(await run({ problem: 'No artwork for A in cncf/artwork.' }),
+    { logo: 'needs logo: No artwork for A in cncf/artwork.', events: [] });
+  const big = Buffer.alloc(2 * 1024 * 1024 + 1);
+  assert.deepEqual(await run({ path: 'p/a.png', format: 'png' }, { bytes: big }),
+    { logo: 'needs logo: p/a.png is 2048.0 KB; LFX allows at most 2048 KB.', events: [['fetch', 'p/a.png']] });
+  assert.deepEqual(await run({ path: 'p/a.svg', format: 'svg' }), {
+    logo: 'uploaded',
+    events: [['fetch', 'p/a.svg'], ['svgToPng', 4], ['uploadLogo', ID_B, 4, 'image/png']],
+  });
+});
+
+test('assessCreate: an existing program this tool created without a logo is due a logo retry', async () => {
+  const created = { type: 'created', issue: 12, id: ID_A };
+  const a = await assessCreate(assessInputs({ comments: [botRecord(ID_A)], ledger: [created] }));
+  assert.equal(a.action, 'exists');
+  assert.equal(a.retryLogo, true);
+  assert.deepEqual(a.logo, { path: 'projects/openworkflow/icon/color/openworkflow-icon-color.png', format: 'png' });
+  // Logo already uploaded, or a program made by hand: left alone.
+  const done = await assessCreate(assessInputs({ comments: [botRecord(ID_A)], ledger: [created, { type: 'logo', issue: 12, id: ID_A }] }));
+  assert.equal(done.retryLogo, undefined);
+  const byHand = await assessCreate(assessInputs({ comments: [botRecord(ID_A)], ledger: [] }));
+  assert.equal(byHand.retryLogo, undefined);
+});
+
+test('runCreate: retries a due logo on an existing program, creating nothing', async () => {
+  const events = [];
+  const ledger = loggingLedger(events);
+  const exists = { issue: 12, action: 'exists', id: ID_A, source: 'issue', problems: [], retryLogo: true,
+    logo: { path: 'projects/a/icon/color/a.png', format: 'png' } };
+  const result = await runCreate({ problems: [], assessments: [exists, { ...exists, issue: 13, retryLogo: undefined }] },
+    { lfx: writeLfx(events), ledger, artwork: writeArtwork(events), now: NOW });
+  assert.deepEqual(result.outcomes, [{ issue: 12, id: ID_A, created: false, logo: 'uploaded' }]);
+  assert.deepEqual(events.map((e) => e[0]), ['fetch', 'uploadLogo', 'ledger']);
+});
+
+test('assessCreate: a due logo retry for a project gone from projects.yml is a logo problem, not a crash', async () => {
+  const a = await assessCreate(assessInputs({
+    comments: [botRecord(ID_A)], ledger: [{ type: 'created', issue: 12, id: ID_A }], projectsYaml: '- name: Other\n  slug: other\n',
+  }));
+  assert.deepEqual(a.logo, { problem: 'OpenWorkflow is not in projects.yml.' });
+});
+
+test('renderCreatePlan: a due logo retry shows under its program', () => {
+  const plan = { problems: [], assessments: [
+    { issue: 14, action: 'exists', problems: [], id: ID_A, source: 'ledger', retryLogo: true, logo: { path: 'p/a.png', format: 'png' } },
+  ] };
+  const lines = renderCreatePlan(plan, { env: DEV, apply: false }).split('\n');
+  assert.deepEqual(lines.slice(1, 3), [`  #14 exists      ${ID_A} (from this run ledger)`, '               logo retry p/a.png']);
+});
+
+test('renderCreateResult: what was written, and where a run stopped', () => {
+  const done = { stopped: null, outcomes: [
+    { issue: 12, id: ID_B, created: true, logo: 'uploaded' },
+    { issue: 13, id: ID_C, created: true, logo: 'failed: HTTP 413' },
+    { issue: 14, id: ID_A, created: false, logo: 'uploaded' },
+  ] };
+  assert.equal(renderCreateResult(done), [
+    `  #12 created ${ID_B}; logo uploaded`,
+    `  #13 created ${ID_C}; logo failed: HTTP 413`,
+    `  #14 logo retry on ${ID_A}: uploaded`,
+  ].join('\n'));
+  const stopped = { stopped: { issue: 15, error: 'HTTP 503' }, outcomes: [done.outcomes[0]] };
+  assert.equal(renderCreateResult(stopped), [
+    `  #12 created ${ID_B}; logo uploaded`,
+    'Stopped at #15: HTTP 503',
+    'LFX may or may not have created #15; the next run checks the name before creating anything. Nothing after #15 was attempted.',
+  ].join('\n'));
+});
+
+test('renderCreateResult: a program created without a usable logo reads plainly', () => {
+  assert.equal(renderCreateResult({ stopped: null, outcomes: [{ issue: 12, id: ID_B, created: true, logo: 'needs logo: No artwork for A in cncf/artwork.' }] }),
+    `  #12 created ${ID_B}; needs logo: No artwork for A in cncf/artwork.`);
 });

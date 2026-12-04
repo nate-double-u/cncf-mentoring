@@ -54,7 +54,21 @@ function knownProgramId({ record, comments, ledger }) {
 async function assessCreate({ record, termConfig, projectsYaml, toggleCopy, lfc102Required, artwork, comments, ledger, lfx }) {
   const issue = record.issue_number;
   const known = knownProgramId({ record, comments, ledger });
-  if (known) return { issue, action: 'exists', id: known.id, source: known.source, problems: [] };
+  if (known) {
+    const exists = { issue, action: 'exists', id: known.id, source: known.source, problems: [] };
+    // A logo is retried only on a program this tool created and has no logo
+    // line for; a program made by hand is left alone.
+    const ours = (ledger || []).some((r) => r.type === 'created' && r.issue === issue && r.id === known.id);
+    const logoDone = (ledger || []).some((r) => r.type === 'logo' && r.id === known.id);
+    if (ours && !logoDone) {
+      const project = findProject(projectsYaml, record.cncf_project);
+      exists.retryLogo = true;
+      exists.logo = project
+        ? resolveLogo({ project, paths: artwork.paths, overrides: artwork.overrides })
+        : { problem: `${record.cncf_project} is not in projects.yml.` };
+    }
+    return exists;
+  }
 
   const problems = [];
   const project = findProject(projectsYaml, record.cncf_project);
@@ -149,6 +163,7 @@ function renderCreatePlan(plan, { env, apply }) {
       }
     } else if (a.action === 'exists') {
       lines.push(`${head} ${a.id} (from ${SOURCES[a.source]})`);
+      if (a.retryLogo) lines.push(a.logo.problem ? `${DETAIL}needs logo: ${a.logo.problem}` : `${DETAIL}logo retry ${a.logo.path}`);
     } else {
       lines.push(head.trimEnd());
       for (const p of a.problems) lines.push(`${DETAIL}- ${p}`);
@@ -160,6 +175,76 @@ function renderCreatePlan(plan, { env, apply }) {
   return lines.join('\n');
 }
 
+const CONTENT_TYPES = { png: 'image/png', jpeg: 'image/jpeg' };
+const LOGO_MAX_BYTES = 2 * 1024 * 1024; // LFX: PNG or JPEG, at most 2 MB
+
+// Upload one program's logo. Returns 'uploaded', 'needs logo: <why>' (nothing
+// usable to send) or 'failed: <error>'; never throws, so a logo can't stop a
+// run. Only an upload that succeeded is written to the ledger, so the next run
+// retries the rest.
+async function uploadLogo({ issue, id, logo, lfx, ledger, artwork, now }) {
+  if (logo.problem) return `needs logo: ${logo.problem}`;
+  try {
+    let bytes = await artwork.fetch(logo.path);
+    let format = logo.format;
+    if (format === 'svg') {
+      bytes = await artwork.svgToPng(bytes);
+      format = 'png';
+    }
+    if (bytes.length > LOGO_MAX_BYTES) {
+      return `needs logo: ${logo.path} is ${(bytes.length / 1024).toFixed(1)} KB; LFX allows at most ${LOGO_MAX_BYTES / 1024} KB.`;
+    }
+    await lfx.uploadLogo(id, bytes, CONTENT_TYPES[format]);
+  } catch (e) {
+    return `failed: ${e.message}`;
+  }
+  ledger.append({ type: 'logo', issue, id, path: logo.path, sha: artwork.sha, at: now() });
+  return 'uploaded';
+}
+
+// create --apply, LFX side. For each program planned for creation: an intent
+// line, the create, the id line the moment LFX returns it, then the logo.
+async function runCreate(plan, { lfx, ledger, artwork, now }) {
+  const outcomes = [];
+  for (const a of plan.assessments) {
+    const { issue } = a;
+    if (a.action === 'exists' && a.retryLogo) {
+      const logo = await uploadLogo({ issue, id: a.id, logo: a.logo, lfx, ledger, artwork, now });
+      outcomes.push({ issue, id: a.id, created: false, logo });
+      continue;
+    }
+    if (a.action !== 'create') continue;
+    ledger.append({ type: 'create-intent', issue, name: a.payload.name, at: now() });
+    let id;
+    try {
+      id = await lfx.createProgram(a.payload);
+    } catch (e) {
+      // LFX may or may not have made it. Stop: the dangling intent line makes
+      // the next run's name check say so instead of creating it twice.
+      return { stopped: { issue, error: e.message }, outcomes };
+    }
+    ledger.append({ type: 'created', issue, id, at: now() });
+    const logo = await uploadLogo({ issue, id, logo: a.logo, lfx, ledger, artwork, now });
+    outcomes.push({ issue, id, created: true, logo });
+  }
+  return { stopped: null, outcomes };
+}
+
+// What a create --apply run wrote, as text.
+function renderCreateResult({ stopped, outcomes }) {
+  const logoText = (logo) => (logo.startsWith('needs logo') ? logo : `logo ${logo}`);
+  const lines = outcomes.map((o) => (o.created
+    ? `  #${o.issue} created ${o.id}; ${logoText(o.logo)}`
+    : `  #${o.issue} logo retry on ${o.id}: ${o.logo}`));
+  if (stopped) {
+    lines.push(`Stopped at #${stopped.issue}: ${stopped.error}`);
+    lines.push(`LFX may or may not have created #${stopped.issue}; the next run checks the name before creating anything. `
+      + `Nothing after #${stopped.issue} was attempted.`);
+  }
+  return lines.join('\n');
+}
+
 module.exports = {
   exportRepoProblems, uploadLedgerPath, knownProgramId, assessCreate, planCreate, renderCreatePlan,
+  runCreate, renderCreateResult,
 };
