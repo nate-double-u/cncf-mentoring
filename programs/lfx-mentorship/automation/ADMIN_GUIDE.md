@@ -495,8 +495,8 @@ The board each repo syncs to is configured in
 ```json
 {
   "environments": {
-    "nate-double-u/mentoring": { "projectId": "PVT_..." },
-    "cncf/mentoring":          { "projectId": "PVT_..." }
+    "nate-double-u/cncf-mentoring": { "projectId": "PVT_..." },
+    "cncf/mentoring":               { "projectId": "PVT_..." }
   }
 }
 ```
