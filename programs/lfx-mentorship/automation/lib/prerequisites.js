@@ -36,4 +36,22 @@ function standardPrerequisites() {
 // the proposal form lists them.
 const TOGGLE_KEYS = ['resume', 'cover_letter', 'school_enrollment', 'participation_permission', 'coding_challenge'];
 
-module.exports = { INCLUSIVE_COMMUNITY, standardPrerequisites, TOGGLE_KEYS };
+// The LFX wording for each standard toggle, as the LFX uploader sends it:
+// { name, description, requireFile } (name <= 20, description <= 500). No
+// source has this copy yet; it is read off an existing program on LFX dev and
+// approved before use. Until a slot is filled, lib/lfx-program.js reports a
+// problem for any program that checks that toggle, so nothing is guessed.
+const TOGGLE_COPY = Object.freeze({
+  resume: null,
+  cover_letter: null,
+  school_enrollment: null,
+  participation_permission: null,
+  coding_challenge: null,
+});
+
+// Whether LFX marks the LFC102 course (INCLUSIVE_COMMUNITY) as required.
+// Undecided (null) until it is settled from the LFX dev probe; lib/lfx-program.js
+// reports a problem for any program carrying the course while it is null.
+const LFC102_REQUIRED = null;
+
+module.exports = { INCLUSIVE_COMMUNITY, standardPrerequisites, TOGGLE_KEYS, TOGGLE_COPY, LFC102_REQUIRED };

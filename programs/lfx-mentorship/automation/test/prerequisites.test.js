@@ -2,7 +2,10 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { INCLUSIVE_COMMUNITY, standardPrerequisites } = require('../lib/prerequisites');
+const {
+  INCLUSIVE_COMMUNITY, standardPrerequisites, TOGGLE_KEYS, TOGGLE_COPY, LFC102_REQUIRED,
+} = require('../lib/prerequisites');
+const { CUSTOM_PREREQ_NAME_MAX, CUSTOM_PREREQ_DESC_MAX } = require('../lib/validate');
 
 // The exact, admin-provided LFC102 description (cncf/mentoring#1866). Kept
 // verbatim on purpose: this test fails loudly if the copy is ever paraphrased.
@@ -50,4 +53,27 @@ test('standardPrerequisites: returns fresh copies, not the shared constant', () 
   first[0].name = 'MUTATED';
   assert.equal(INCLUSIVE_COMMUNITY.name, 'Inclusive Community');
   assert.equal(standardPrerequisites()[0].name, 'Inclusive Community');
+});
+
+test('TOGGLE_COPY: one slot per toggle key, each empty or LFX wording within the limits', () => {
+  assert.deepEqual(Object.keys(TOGGLE_COPY), TOGGLE_KEYS);
+  for (const key of TOGGLE_KEYS) {
+    const copy = TOGGLE_COPY[key];
+    if (copy === null) continue; // not filled in yet
+    assert.deepEqual(Object.keys(copy).sort(), ['description', 'name', 'requireFile'], key);
+    assert.ok(copy.name && copy.name.length <= CUSTOM_PREREQ_NAME_MAX, key);
+    assert.ok(copy.description && copy.description.length <= CUSTOM_PREREQ_DESC_MAX, key);
+    assert.equal(typeof copy.requireFile, 'boolean', key);
+  }
+});
+
+test('TOGGLE_COPY: callers cannot change the shared wording', () => {
+  assert.ok(Object.isFrozen(TOGGLE_COPY));
+  for (const key of TOGGLE_KEYS) {
+    if (TOGGLE_COPY[key] !== null) assert.ok(Object.isFrozen(TOGGLE_COPY[key]), key);
+  }
+});
+
+test('LFC102_REQUIRED: undecided (null) or a boolean', () => {
+  assert.ok(LFC102_REQUIRED === null || typeof LFC102_REQUIRED === 'boolean');
 });
