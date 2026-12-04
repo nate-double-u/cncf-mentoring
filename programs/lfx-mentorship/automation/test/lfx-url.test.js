@@ -172,10 +172,9 @@ test('lfxUrlDecision: a UUID with a wrong-length group is rejected', () => {
   }
 });
 
-// Each repository accepts only its own environment's program URLs. The dev fork
-// has none until the LFX dev site URL is known; an unlisted repo has none.
+// A repository not listed in PROGRAM_URL_PREFIXES accepts no program URL.
 test('lfxUrlDecision: a repository with no configured program URLs rejects every URL', () => {
-  for (const repo of ['nate-double-u/cncf-mentoring', 'someone/fork', undefined]) {
+  for (const repo of ['someone/fork', undefined]) {
     assert.deepEqual(
       lfxUrlDecision({ repo, commenter: 'natedoubleu', admins, currentLabels: ['Exported'], arg: LFX }),
       { ok: false, reason: 'no-program-urls' }, String(repo));
@@ -197,7 +196,18 @@ test('isProgramUrl: a listed prefix followed directly by a program id, and nothi
 test('expectedProgramUrls: the accepted shapes for a reply, or empty when there are none', () => {
   assert.equal(expectedProgramUrls('cncf/mentoring'),
     '`https://mentorship.linuxfoundation.org/programs/<id>` or `https://mentorship.lfx.linuxfoundation.org/project/<id>`');
-  assert.equal(expectedProgramUrls('nate-double-u/cncf-mentoring'), '');
+  assert.equal(expectedProgramUrls('nate-double-u/cncf-mentoring'), '`https://mentorship.dev.lfx.dev/programs/<id>`');
+  assert.equal(expectedProgramUrls('someone/fork'), '');
+});
+
+// Each repository accepts only its own environment's program URLs: the dev
+// fork the LFX dev site, cncf/mentoring the production sites.
+test('lfxUrlDecision: the dev fork accepts dev program URLs only, and production never accepts them', () => {
+  const devUrl = 'https://mentorship.dev.lfx.dev/programs/9421fcee-9d52-4ffa-95e5-7076ae2c8e38';
+  const decide = (repo, arg) => lfxUrlDecision({ repo, commenter: 'natedoubleu', admins, currentLabels: ['Exported'], arg });
+  assert.deepEqual(decide('nate-double-u/cncf-mentoring', devUrl), { ok: true, url: devUrl });
+  assert.deepEqual(decide('nate-double-u/cncf-mentoring', LFX), { ok: false, reason: 'invalid-url' });
+  assert.deepEqual(decide(PROD_REPO, devUrl), { ok: false, reason: 'invalid-url' });
 });
 
 // ── findExportedProgram: the "export merged to main" guard (§4.3.5, option C) ──

@@ -20,15 +20,16 @@ const UUID_PATTERN = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4
 // new site (since October 2026) and the legacy one, which every URL recorded in
 // earlier terms uses. If LFX changes the URL shape again, update this table.
 // Each repository is bound to one LFX environment (lib/lfx-routes.js), so a
-// dev URL can't be recorded in prod or the reverse. The dev fork's list stays
-// empty until the LFX dev site URL is known; a repository not listed here
-// accepts no URL at all.
+// dev URL can't be recorded in prod or the reverse: the dev fork accepts only
+// the LFX dev site. A repository not listed here accepts no URL at all.
 const PROGRAM_URL_PREFIXES = {
   'cncf/mentoring': [
     'https://mentorship.linuxfoundation.org/programs/',
     'https://mentorship.lfx.linuxfoundation.org/project/',
   ],
-  'nate-double-u/cncf-mentoring': [],
+  'nate-double-u/cncf-mentoring': [
+    'https://mentorship.dev.lfx.dev/programs/',
+  ],
 };
 
 function programUrlPrefixes(repo) {

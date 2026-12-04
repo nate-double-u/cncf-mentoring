@@ -14,8 +14,9 @@ const { UUID_PATTERN } = require('./lfx-url');
 // storeArgs picks the lfx CLI credential store the token is read from.
 // writesEnabled: production writes stay off until they are deliberately turned
 // on in a reviewed change; reads (dry runs) work everywhere.
-// siteBase: where program pages live. The dev site URL is not known yet; while
-// it is null, dev programs can be created but not recorded on GitHub.
+// siteBase: where program pages live (<siteBase><program id>). While an
+// environment's siteBase is null, its programs can be created but not recorded
+// on GitHub.
 const ENVIRONMENTS = {
   dev: {
     name: 'dev',
@@ -24,7 +25,7 @@ const ENVIRONMENTS = {
     issuer: 'https://linuxfoundation-dev.auth0.com/',
     audience: 'https://lfx-api.dev.v2.cluster.linuxfound.info/',
     apiBase: 'https://lfx-api.dev.v2.cluster.linuxfound.info',
-    siteBase: null,
+    siteBase: 'https://mentorship.dev.lfx.dev/programs/',
     repo: 'nate-double-u/cncf-mentoring',
     writesEnabled: true,
   },

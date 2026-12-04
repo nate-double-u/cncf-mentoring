@@ -125,9 +125,15 @@ test('programUrl: a prod program URL is one /lfx-url accepts', () => {
 test('programUrl: every environment with a site URL builds URLs its own repository accepts', () => {
   for (const name of ['dev', 'prod']) {
     const env = routes.getEnvironment(name);
-    if (!env.siteBase) continue; // dev: not known yet
+    if (!env.siteBase) continue;
     assert.ok(isProgramUrl(programUrlPrefixes(env.repo), routes.programUrl(env, ID)), name);
   }
+});
+
+test('programUrl: a dev program URL is on the LFX dev site', () => {
+  const url = routes.programUrl(routes.getEnvironment('dev'), ID);
+  assert.equal(url, `https://mentorship.dev.lfx.dev/programs/${ID}`);
+  assert.equal(routes.programIdFromUrl(url), ID);
 });
 
 test('programUrl: refuses while the environment has no site URL configured', () => {
