@@ -123,12 +123,18 @@ function selectPrograms(exportData, only) {
   return { programs: programs.filter((p) => only.includes(p.issue_number)), problems: [] };
 }
 
+// The programs a run covers, after the checks every command makes first: the
+// export is from the environment's repository, and --only names real issues.
+function selectRun(exportData, env, only) {
+  const foreign = exportRepoProblems(exportData, env);
+  if (foreign.length) return { programs: [], problems: foreign };
+  return selectPrograms(exportData, only);
+}
+
 // Assess every selected program for `create`. Reads only. A non-empty
 // problems list means the run must not go ahead at all.
 async function planCreate({ exportData, env, only, gh, ...deps }) {
-  const foreign = exportRepoProblems(exportData, env);
-  if (foreign.length) return { problems: foreign, assessments: [] };
-  const { programs, problems } = selectPrograms(exportData, only);
+  const { programs, problems } = selectRun(exportData, env, only);
   if (problems.length) return { problems, assessments: [] };
   const assessments = [];
   for (const record of programs) {
@@ -372,9 +378,7 @@ function mentorState({ lfid, id, roster, ledger, allowLfid }) {
 // Assess every selected program for `invite`. Reads only. A non-empty
 // problems list means the run must not go ahead at all.
 async function planInvite({ exportData, env, only, gh, ledger, allowLfid, lfx }) {
-  const foreign = exportRepoProblems(exportData, env);
-  if (foreign.length) return { problems: foreign, assessments: [] };
-  const { programs, problems } = selectPrograms(exportData, only);
+  const { programs, problems } = selectRun(exportData, env, only);
   if (problems.length) return { problems, assessments: [] };
   if (env.name !== 'prod' && !allowLfid) {
     return { problems: [`--env ${env.name} invites only listed LF usernames: pass --allow-lfid.`], assessments: [] };
