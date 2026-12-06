@@ -139,6 +139,7 @@ test('buildProgram: a standard course maps across, required as decided for LFC10
       description: INCLUSIVE_COMMUNITY.description,
       required: lfc102Required,
       requireFile: true,
+      dueDate: '2027-02-16',
     }]);
   }
 });
@@ -154,7 +155,7 @@ test('buildProgram: an undecided LFC102 "required" flag is a problem only when t
 test('buildProgram: the custom prerequisite maps across as required', async () => {
   const r = withPrerequisites({ custom: { name: 'Project Proposal', description: 'Send a plan.', file_upload: false } });
   const { payload } = await buildProgram(inputs({ record: r }));
-  assert.deepEqual(payload.prerequisites, [{ name: 'Project Proposal', description: 'Send a plan.', required: true, requireFile: false }]);
+  assert.deepEqual(payload.prerequisites, [{ name: 'Project Proposal', description: 'Send a plan.', required: true, requireFile: false, dueDate: '2027-02-16' }]);
 });
 
 test('buildProgram: a custom prerequisite outside the LFX limits is a problem', async () => {
@@ -218,4 +219,32 @@ test('buildProgram: a coding challenge without a valid URL is a problem', async 
     const { problems } = await buildProgram(inputs({ record: r, toggleCopy: TOGGLE_COPY }));
     assert.deepEqual(problems, [problem], String(url));
   }
+});
+
+// Every prerequisite is due on the last day of the application phase: the term
+// config's applications_open end date (Nate, 2026-12-05). LFX takes it per task
+// as dueDate, YYYY-MM-DD.
+test('buildProgram: every prerequisite is due on the last day of applications', async () => {
+  const r = withPrerequisites({
+    resume: true,
+    coding_challenge: true,
+    coding_challenge_url: 'https://example.org/challenge',
+    custom: { name: 'Portfolio', description: 'Show work.', file_upload: true },
+    standard_courses: [{ ...INCLUSIVE_COMMUNITY }],
+  });
+  const { payload, problems } = await buildProgram(inputs({ record: r, toggleCopy: TOGGLE_COPY }));
+  assert.deepEqual(problems, []);
+  assert.deepEqual(payload.prerequisites.map((p) => [p.name, p.dueDate]), [
+    ['Resume', '2027-02-16'],
+    ['Coding Challenge', '2027-02-16'],
+    ['Portfolio', '2027-02-16'],
+    ['Inclusive Community', '2027-02-16'],
+  ]);
+});
+
+test('buildProgram: an application end date that is not a real date is a problem', async () => {
+  const termConfig = { ...TERM_CONFIG, schedule: TERM_CONFIG.schedule.map((e) => (e.key === 'applications_open' ? { ...e, end: '2027-02-30' } : e)) };
+  const { payload, problems } = await buildProgram(inputs({ termConfig }));
+  assert.equal(payload, null);
+  assert.deepEqual(problems, ['The term config\'s end date for "applications_open" (2027-02-30) is not a valid YYYY-MM-DD date.']);
 });

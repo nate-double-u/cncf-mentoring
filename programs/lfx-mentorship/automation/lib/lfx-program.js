@@ -10,6 +10,7 @@
 // can be posted; every problem is listed so they can all be fixed in one pass.
 
 const { termIdentity } = require('./term');
+const { isValidISODate } = require('./dates');
 const { markdownToHtml } = require('./markdown-html');
 const { LFX_TITLE_MAX } = require('./title');
 const { validateCustomPrerequisite, validateCodingChallenge } = require('./validate');
@@ -32,6 +33,7 @@ function termBlock(termConfig, problems) {
   for (const [field, key, which] of TERM_DATES) {
     const date = scheduleEntry(termConfig, key)[which];
     if (!date) problems.push(`The term config has no ${which} date for "${key}".`);
+    else if (!isValidISODate(date)) problems.push(`The term config's ${which} date for "${key}" (${date}) is not a valid YYYY-MM-DD date.`);
     term[field] = date;
   }
   return term;
@@ -154,7 +156,10 @@ async function buildProgram({ record, termConfig, projectId, websiteUrl, toggleC
     websiteUrl,
     skills: mergeSkills(record.technologies, record.skills),
     terms: [term],
-    prerequisites: prerequisites(record.prerequisites || {}, { lfc102Required, toggleCopy }, problems),
+    // Every prerequisite is due on the last day of the application phase.
+    prerequisites: prerequisites(record.prerequisites || {}, { lfc102Required, toggleCopy }, problems)
+      .filter(Boolean)
+      .map((p) => ({ ...p, dueDate: term.applicationEndDate })),
     termsAccepted: true,
   };
   return { payload: problems.length ? null : payload, problems };
