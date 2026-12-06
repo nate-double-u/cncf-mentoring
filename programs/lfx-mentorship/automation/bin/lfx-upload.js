@@ -123,12 +123,21 @@ async function main(argv) {
   const getToken = createTokenSource({ env, expectedUser: opts.as, exec: (cmd) => runCommand(cmd[0], cmd.slice(1)) });
   const lfx = createLfxClient({ env, getToken, fetch });
   const common = { exportData, env, only: opts.only, gh, lfx, issueState };
+  // LFX's own word that the token is --as's (GET /me), once the plan's checks
+  // pass and before any plan is shown or anything is written.
+  const accountConfirmed = async (plan) => {
+    if (plan.problems.length) return true; // the plan's own problems are reported instead
+    const problems = await upload.accountProblems({ lfx, as: opts.as, env });
+    problems.forEach((p) => console.error(p));
+    return problems.length === 0;
+  };
 
   if (opts.command === 'create') {
     const artwork = await loadArtwork();
     const plan = await upload.planCreate({
       ...common, termConfig, projectsYaml, toggleCopy: TOGGLE_COPY, lfc102Required: LFC102_REQUIRED, artwork, ledger: ledger.read(),
     });
+    if (!(await accountConfirmed(plan))) return 1;
     console.log(upload.renderCreatePlan(plan, { env, apply: opts.apply }));
     if (plan.problems.length) return 1;
     let failed = plan.assessments.some((a) => ['blocked', 'name-taken', 'unresolved'].includes(a.action));
@@ -144,6 +153,7 @@ async function main(argv) {
 
   if (opts.command === 'invite') {
     const plan = await upload.planInvite({ ...common, ledger: ledger.read(), allowLfid: opts.allowLfid });
+    if (!(await accountConfirmed(plan))) return 1;
     console.log(upload.renderInvitePlan(plan, { env, apply: opts.apply }));
     if (plan.problems.length) return 1;
     if (!opts.apply) return 0;
@@ -153,6 +163,7 @@ async function main(argv) {
   }
 
   const plan = await upload.planSync({ ...common, ledger: ledger.read() });
+  if (!(await accountConfirmed(plan))) return 1;
   console.log(upload.renderSyncPlan(plan, { env, apply: opts.apply }));
   if (plan.problems.length) return 1;
   if (opts.apply) console.log(upload.renderSyncResult(await upload.runSync(plan, { env, gh, board, sleep })));

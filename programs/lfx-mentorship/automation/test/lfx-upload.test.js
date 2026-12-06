@@ -6,7 +6,7 @@ const {
   exportRepoProblems, uploadLedgerPath, knownProgramId, assessCreate, planCreate, renderCreatePlan,
   runCreate, renderCreateResult, recordProgram, githubWriteProblems, runRecord, renderRecordResult,
   assessInvite, planInvite, renderInvitePlan, runInvite, renderInviteResult,
-  assessSync, planSync, runSync, renderSyncPlan, renderSyncResult,
+  assessSync, planSync, runSync, renderSyncPlan, renderSyncResult, accountProblems,
 } = require('../lib/lfx-upload');
 const { LfxHttpError } = require('../lib/lfx-client');
 const { record, TERM_CONFIG } = require('./fixtures/lfx-export');
@@ -1134,4 +1134,24 @@ test('renderCreatePlan and renderInvitePlan: a closed issue is listed as skipped
     '  #12 closed: the issue is closed; nobody is invited',
     '0 to invite in 0 approved programs; 0 not approved yet, 0 not created, 0 unknown on LFX, 1 closed.',
   ]);
+});
+
+// ── accountProblems: LFX's own word on whose token this is ──
+// lib/lfx-auth.js already checks the token's claims locally; GET /me is the
+// server-side confirmation that LFX agrees the token belongs to --as.
+function meLfx(answer) {
+  return { async me() { if (answer instanceof Error) throw answer; return answer; } };
+}
+
+test('accountProblems: none when LFX says the token belongs to --as (ignoring case)', async () => {
+  assert.deepEqual(await accountProblems({ lfx: meLfx({ lfid: 'NDoubleUDevAccount' }), as: 'ndoubleudevaccount', env: DEV }), []);
+});
+
+test('accountProblems: another account, an unrecognized answer, or a failed /me is a problem', async () => {
+  assert.deepEqual(await accountProblems({ lfx: meLfx({ lfid: 'someone-else' }), as: 'ndoubleudevaccount', env: DEV }),
+    ['LFX dev says this token belongs to "someone-else", not "ndoubleudevaccount" (--as). Nothing was done.']);
+  assert.deepEqual(await accountProblems({ lfx: meLfx({ name: 'x' }), as: 'ndoubleudevaccount', env: DEV }),
+    ['LFX dev gave an unrecognized answer to GET /me (see lib/lfx-routes.js); the account could not be confirmed. Nothing was done.']);
+  assert.deepEqual(await accountProblems({ lfx: meLfx(httpError(401)), as: 'ndoubleudevaccount', env: DEV }),
+    ['LFX dev could not confirm the account (POST /members -> HTTP 401: nope). Nothing was done.']);
 });

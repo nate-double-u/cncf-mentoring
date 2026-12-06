@@ -14,7 +14,7 @@
 const path = require('node:path');
 const { RUNS_DIR } = require('./run-manifest');
 const { parseRecordedLfxUrl, isProgramUrl, programUrlPrefixes } = require('./lfx-url');
-const { programIdFromUrl, programUrl, isApproved } = require('./lfx-routes');
+const { programIdFromUrl, programUrl, isApproved, pickMeLfid } = require('./lfx-routes');
 const { buildProgram } = require('./lfx-program');
 const { readStatusWithRetry, shouldUploaderAdvance } = require('./board');
 const { getGlobalApprovers } = require('./approvers');
@@ -660,9 +660,29 @@ function renderSyncResult(results) {
   return results.map((r) => `${renderRecordResult([r.record])}\n${DETAIL}card ${r.card}`).join('\n');
 }
 
+// LFX's own confirmation of whose token this is (GET /me), on top of the local
+// claims check in lib/lfx-auth.js. Any doubt is a problem: nothing should be
+// read or written as the wrong account.
+async function accountProblems({ lfx, as, env }) {
+  let me;
+  try {
+    me = await lfx.me();
+  } catch (e) {
+    return [`LFX ${env.name} could not confirm the account (${e.message}). Nothing was done.`];
+  }
+  const lfid = pickMeLfid(me);
+  if (!lfid) {
+    return [`LFX ${env.name} gave an unrecognized answer to GET /me (see lib/lfx-routes.js); the account could not be confirmed. Nothing was done.`];
+  }
+  if (lfid !== String(as || '').trim().toLowerCase()) {
+    return [`LFX ${env.name} says this token belongs to "${lfid}", not "${as}" (--as). Nothing was done.`];
+  }
+  return [];
+}
+
 module.exports = {
   exportRepoProblems, uploadLedgerPath, knownProgramId, assessCreate, planCreate, renderCreatePlan,
   runCreate, renderCreateResult, recordProgram, githubWriteProblems, runRecord, renderRecordResult,
   assessInvite, planInvite, renderInvitePlan, runInvite, renderInviteResult,
-  assessSync, planSync, runSync, renderSyncPlan, renderSyncResult,
+  assessSync, planSync, runSync, renderSyncPlan, renderSyncResult, accountProblems,
 };

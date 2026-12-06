@@ -101,6 +101,12 @@ function pickProjectUids(resp) {
   }).filter(Boolean);
 }
 
+// GET /me: the caller's mentorship profile, { id, email, lfid, ... } (observed on
+// LFX dev). The LF username, lowercased, or null for an unrecognized shape.
+function pickMeLfid(resp) {
+  return resp && typeof resp.lfid === 'string' && resp.lfid.trim() ? resp.lfid.trim().toLowerCase() : null;
+}
+
 // Name availability: { available: boolean }. Observed on LFX dev.
 function pickNameAvailable(resp) {
   return resp && typeof resp.available === 'boolean' ? resp.available : null;
@@ -165,6 +171,7 @@ module.exports = {
   paths,
   inviteBody,
   pickProjectUids,
+  pickMeLfid,
   pickNameAvailable,
   pickProgramId,
   pickProgramStatus,

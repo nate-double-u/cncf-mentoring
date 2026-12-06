@@ -337,7 +337,9 @@ node bin/lfx-upload.js create ../2027/01-Mar-May/lfx-export.json --env prod --as
   email and LF username so a wrong username can be caught by eye.
 - **`--env dev|prod` and `--as`.** The environment is proven from your LFX
   token (issuer, audience and username must match `--as`), never from
-  `lfx auth status`, and requests go only to that environment's API. Every
+  `lfx auth status`, and requests go only to that environment's API. LFX itself
+  then confirms the account (`GET /me` must name `--as`) before any plan is
+  shown or anything is written. Every
   issue in the export must belong to the environment's repository.
   **Production writes are off** until they are switched on in
   `lib/lfx-routes.js`; until then `--env prod --apply` is refused.

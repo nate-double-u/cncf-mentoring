@@ -177,3 +177,11 @@ test('program ids are lowercased wherever they enter: a recorded URL or a create
   assert.equal(routes.programIdFromUrl(`https://mentorship.linuxfoundation.org/programs/${upper}`), ID);
   assert.equal(routes.pickProgramId({ id: upper, status: 'pending' }), ID);
 });
+
+// GET /mentorship/v1/me, observed on LFX dev: { id, email, lfid, given_name, ... }.
+test('pickMeLfid: the caller\'s LF username, lowercased; null for an unrecognized shape', () => {
+  assert.equal(routes.pickMeLfid({ id: 'u-1', lfid: 'NDoubleUDevAccount', email: 'x@example.org' }), 'ndoubleudevaccount');
+  assert.equal(routes.pickMeLfid({ lfid: '' }), null);
+  assert.equal(routes.pickMeLfid({ username: 'x' }), null);
+  assert.equal(routes.pickMeLfid(null), null);
+});
