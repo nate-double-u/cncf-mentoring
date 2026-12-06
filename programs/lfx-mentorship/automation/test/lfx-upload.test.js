@@ -609,12 +609,12 @@ test('recordProgram: a card with no status is left alone and says so', async () 
 // ── assessInvite: what `invite` would do for one program (reads only) ──
 const mentor = (lfid, name = lfid) => ({ name, github_handle: lfid, email: `${lfid}@example.org`, lfid, role: 'Co-mentor' });
 
-function inviteLfx({ program = { status: 'published', raw: {} }, roster = [] } = {}) {
+function inviteLfx({ program = { status: 'published', raw: {} }, roster = {} } = {}) {
   const calls = [];
   return {
     calls,
     async getProgram(id) { calls.push(['getProgram', id]); return program; },
-    async memberLfids(id) { calls.push(['memberLfids', id]); return roster; },
+    async roster(id) { calls.push(['roster', id]); return roster; },
   };
 }
 
@@ -648,7 +648,7 @@ test('assessInvite: each mentor of an approved program gets a state', async () =
     { type: 'invite-intent', issue: 12, id: ID_A, lfid: 'carol' }, { type: 'invited', issue: 12, id: ID_A, lfid: 'carol' },
     { type: 'invite-intent', issue: 12, id: ID_A, lfid: 'dan' },
   ];
-  const lfx = inviteLfx({ roster: ['bob'] });
+  const lfx = inviteLfx({ roster: { bob: 'approved' } });
   const a = await assessInvite(inviteInputs({ record: record({ lfx_url: null, mentors }), ledger, lfx }));
   assert.equal(a.action, 'invite');
   assert.deepEqual(a.mentors.map((m) => [m.lfid, m.state]), [
@@ -660,15 +660,36 @@ test('assessInvite: each mentor of an approved program gets a state', async () =
     ['', 'invalid lfid'],
   ]);
   assert.deepEqual(a.mentors[0], { name: ' Ada ', email: ' Ada @example.org', lfid: 'ada', state: 'invite' });
-  assert.deepEqual(lfx.calls, [['getProgram', ID_A], ['memberLfids', ID_A]]);
+  assert.deepEqual(lfx.calls, [['getProgram', ID_A], ['roster', ID_A]]);
 });
 
-test('assessInvite: --allow-lfid limits who is invited; an unreadable roster is flagged', async () => {
+// The roster's status decides each mentor: re-inviting someone whose invite
+// is open, declined or withdrawn re-sends the email, so only mentors absent
+// from the roster are invited.
+// LOCKED: regression for re-sending invitation emails (the public roster hid invited mentors; PR 260 review, 2026-12-05).
+test('assessInvite: each roster status maps to a mentor state; only mentors absent from it are invited', async () => {
+  const mentors = ['ann', 'ben', 'cat', 'dee', 'eve', 'fay', 'gus', 'hal'].map((l) => mentor(l));
+  const roster = { ann: 'approved', ben: 'invited', cat: 'declined', dee: 'withdrawn', eve: 'requested', fay: 'pending', gus: 'mystery' };
+  const a = await assessInvite(inviteInputs({ record: { ...record({ mentors }), lfx_url: `https://mentorship.linuxfoundation.org/programs/${ID_A}` },
+    lfx: inviteLfx({ roster }) }));
+  assert.deepEqual(a.mentors.map((x) => [x.lfid, x.state]), [
+    ['ann', 'member'],
+    ['ben', 'invited'],
+    ['cat', 'declined'],
+    ['dee', 'withdrawn'],
+    ['eve', 'asked to join'],
+    ['fay', 'asked to join'],
+    ['gus', 'unknown roster status: mystery'],
+    ['hal', 'invite'],
+  ]);
+});
+
+test('assessInvite: --allow-lfid limits who is invited; an unreadable roster means no invites', async () => {
   const r = record({ mentors: [mentor('Nate-Double-U'), mentor('ada'), mentor('bad lfid')] });
   const a = await assessInvite(inviteInputs({ record: { ...r, lfx_url: `https://mentorship.linuxfoundation.org/programs/${ID_A}` },
     allowLfid: ['nate-double-u'], lfx: inviteLfx({ roster: null }) }));
   assert.deepEqual(a.mentors.map((m) => [m.lfid, m.state]), [
-    ['nate-double-u', 'invite'],
+    ['nate-double-u', 'roster unreadable'],
     ['ada', 'not on --allow-lfid'],
     ['bad lfid', 'invalid lfid'],
   ]);
@@ -814,8 +835,8 @@ test('runInvite: auth, server and network errors stop the run, leaving the inten
   }
 });
 
-test('runInvite: an invalid or unclear mentor holds the card at LFX Approved', async () => {
-  for (const state of ['invalid lfid', 'unclear']) {
+test('runInvite: a mentor who is not on the program or invited holds the card at LFX Approved', async () => {
+  for (const state of ['invalid lfid', 'unclear', 'roster unreadable', 'declined', 'withdrawn', 'asked to join', 'unknown roster status: x']) {
     const events = [];
     const { deps } = inviteRunDeps(events);
     const result = await runInvite({ problems: [], assessments: [approved([m('ada'), m('dan', state)])] }, deps);
@@ -869,9 +890,9 @@ test('assessSync: the target column follows LFX status and the mentors', async (
   }));
   const pending = await sync({ program: { status: 'pending', raw: {} }, mentors: [mentor('ada')] });
   assert.deepEqual(pending, { issue: 12, action: 'not-approved', id: ID_A, status: 'pending', recordedUrl: '', target: 'Posted to LFX' });
-  const partly = await sync({ program: { status: 'published', raw: {} }, roster: ['ada'], mentors: [mentor('ada'), mentor('bob')] });
+  const partly = await sync({ program: { status: 'published', raw: {} }, roster: { ada: 'approved' }, mentors: [mentor('ada'), mentor('bob')] });
   assert.equal(partly.target, 'LFX Approved');
-  const all = await sync({ program: { status: 'published', raw: {} }, roster: ['ada', 'bob'], mentors: [mentor('ada'), mentor('bob')], comments: [botRecord(ID_A)] });
+  const all = await sync({ program: { status: 'published', raw: {} }, roster: { ada: 'approved', bob: 'invited' }, mentors: [mentor('ada'), mentor('bob')], comments: [botRecord(ID_A)] });
   assert.equal(all.target, 'Mentors added');
   assert.equal(all.recordedUrl, URL_A);
   const none = await sync({ program: null, mentors: [] });

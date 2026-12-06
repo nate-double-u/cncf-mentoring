@@ -100,11 +100,12 @@ function createLfxClient({ env, getToken, fetch: fetchImpl }) {
       return raw == null ? null : { status: routes.pickProgramStatus(raw), raw };
     },
 
-    // Lowercased LF usernames on the program, or null when the roster can't
-    // be read. Auth and server errors still throw: they stop the run.
-    async memberLfids(id) {
+    // Every mentor on the program as { <LF username>: <status> }, from the
+    // program-writer roster, or null when it can't be read. Auth and server
+    // errors still throw: they stop the run.
+    async roster(id) {
       try {
-        return routes.pickMemberLfids(await request('GET', routes.paths.members(id)));
+        return routes.pickRoster(await request('GET', routes.paths.memberManagement(id)));
       } catch (e) {
         if (e instanceof LfxHttpError && e.status >= 400 && e.status < 500 && e.status !== 401 && e.status !== 403) return null;
         throw e;

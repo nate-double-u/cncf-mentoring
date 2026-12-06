@@ -69,6 +69,8 @@ const paths = {
   program: (id) => `/mentorship/v1/programs/${programId(id)}`,
   logoUpload: (id) => `/mentorship/v1/programs/${programId(id)}/logo-upload`,
   members: (id) => `/mentorship/v1/programs/${programId(id)}/members`,
+  // The program-writer roster; the API caps a page at 50 rows.
+  memberManagement: (id) => `/mentorship/v1/programs/${programId(id)}/member-management?limit=50`,
 };
 
 // Request body for a mentor invite (from the LFX platform dev's example).
@@ -114,10 +116,23 @@ function isApproved(status) {
   return status === 'published';
 }
 
-// UNCONFIRMED: members as { data: [{ lfid }] } (list endpoints observed on dev use { data, meta }).
-function pickMemberLfids(resp) {
+// The member-management roster: { data: [{ username, status, ... }], meta: { total } }.
+// Returns { <lowercased LF username>: <lowercased status> } for every mentor
+// with an LF account, or null when the shape is unrecognized or the roster
+// spans more than one page (a partial roster could make an invited mentor
+// look new). Statuses: invited, requested, pending, approved, declined,
+// withdrawn. Confirmed by the mentorship API source and its maintainer.
+function pickRoster(resp) {
   if (!resp || !Array.isArray(resp.data)) return null;
-  return resp.data.map((m) => m && m.lfid).filter(Boolean).map((s) => String(s).toLowerCase());
+  const total = resp.meta && Number(resp.meta.total);
+  if (Number.isFinite(total) && total > resp.data.length) return null;
+  const roster = {};
+  for (const row of resp.data) {
+    if (!row || !row.username) continue;
+    if (typeof row.status !== 'string') return null;
+    roster[String(row.username).toLowerCase()] = row.status.toLowerCase();
+  }
+  return roster;
 }
 
 // ── Program URLs ────────────────────────────────────────────────────────────
@@ -145,5 +160,5 @@ module.exports = {
   pickProgramId,
   pickProgramStatus,
   isApproved,
-  pickMemberLfids,
+  pickRoster,
 };

@@ -355,7 +355,7 @@ async function assessInvite({ record, comments, ledger, allowLfid, lfx }) {
   const program = await lfx.getProgram(id);
   if (!program) return { issue, action: 'unknown-on-lfx', id };
   if (!isApproved(program.status)) return { issue, action: 'not-approved', id, status: program.status };
-  const roster = await lfx.memberLfids(id);
+  const roster = await lfx.roster(id);
   const mentors = (record.mentors || []).map((m) => {
     const lfid = String(m.lfid || '').trim().toLowerCase();
     return { name: m.name, email: m.email, lfid, state: mentorState({ lfid, id, roster, ledger, allowLfid }) };
@@ -369,10 +369,27 @@ async function assessInvite({ record, comments, ledger, allowLfid, lfx }) {
 // "invited" line is never retried: the invitation may have gone out, and a
 // retry would email the mentor twice.
 // allowLfid (lowercased) limits invites to those usernames; null allows all.
+// A mentor's status on the LFX roster, as a mentor state. Only a mentor absent
+// from the roster can be invited: inviting one whose invite is open, declined
+// or withdrawn makes LFX send the invitation email again.
+const ROSTER_STATES = {
+  approved: 'member',
+  invited: 'invited',
+  declined: 'declined',
+  withdrawn: 'withdrawn',
+  requested: 'asked to join',
+  pending: 'asked to join',
+};
+
 function mentorState({ lfid, id, roster, ledger, allowLfid }) {
   if (!lfid || !lfidRe.test(lfid)) return 'invalid lfid';
   if (allowLfid && !allowLfid.includes(lfid)) return 'not on --allow-lfid';
-  if ((roster || []).includes(lfid)) return 'member';
+  // Without the roster, nobody can be shown not to be on the program already.
+  if (roster === null) return 'roster unreadable';
+  if (Object.hasOwn(roster, lfid)) {
+    const status = roster[lfid];
+    return Object.hasOwn(ROSTER_STATES, status) ? ROSTER_STATES[status] : `unknown roster status: ${status}`;
+  }
   const lines = (ledger || []).filter((r) => r.id === id && r.lfid === lfid);
   if (lines.some((r) => r.type === 'invited')) return 'invited';
   // Each intent is settled by a rejection (no email went out); one left over
@@ -449,9 +466,10 @@ function isRejection(e) {
   return e instanceof LfxHttpError && e.status >= 400 && e.status < 500 && e.status !== 401 && e.status !== 403;
 }
 
-// Mentor states that keep a program from being complete (the card stays at
-// LFX Approved). Mentors left out by --allow-lfid don't count.
-const OUTSTANDING = new Set(['invalid lfid', 'unclear']);
+// Mentor states that let a program count as complete (the card moves on to
+// Mentors added): on the program, invited, or left out by --allow-lfid. Every
+// other state holds the card at LFX Approved, including any added later.
+const SETTLED = new Set(['member', 'invited', 'not on --allow-lfid']);
 
 // invite --apply. For each approved program: the card to LFX Approved, then
 // each mentor due an invite gets an intent line, the invite, and an "invited"
@@ -480,7 +498,7 @@ async function runInvite(plan, { lfx, ledger, gh, board, sleep, now }) {
       ledger.append({ type: 'invited', issue, id, lfid, at: now() });
       invites.push({ lfid, result: 'invited' });
     }
-    const complete = invites.every((i) => i.result === 'invited') && !a.mentors.some((x) => OUTSTANDING.has(x.state));
+    const complete = invites.every((i) => i.result === 'invited') && a.mentors.every((x) => x.state === 'invite' || SETTLED.has(x.state));
     const card = complete
       ? (await updateCard({ issue, url: null, target: MENTORS_ADDED, gh, board, sleep })).card
       : `left at ${APPROVED}: not every mentor is invited`;

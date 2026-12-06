@@ -181,12 +181,14 @@ test('getProgram: returns the lowercased status, or null when LFX has no such pr
   await assert.rejects(client({ responses: [{ status: 500, body: '' }] }).lfx.getProgram(ID), /HTTP 500/);
 });
 
-test('memberLfids: the roster, null when unreadable, and auth or server errors still throw', async () => {
-  assert.deepEqual(await client({ responses: [{ status: 200, body: { data: [{ lfid: 'A' }] } }] }).lfx.memberLfids(ID), ['a']);
-  assert.equal(await client({ responses: [{ status: 200, body: {} }] }).lfx.memberLfids(ID), null);
-  assert.equal(await client({ responses: [{ status: 404, body: '' }] }).lfx.memberLfids(ID), null);
-  await assert.rejects(client({ responses: [{ status: 401, body: '' }] }).lfx.memberLfids(ID), /HTTP 401/);
-  await assert.rejects(client({ responses: [{ status: 503, body: '' }] }).lfx.memberLfids(ID), /HTTP 503/);
+test('roster: reads member-management; null when unreadable; auth or server errors still throw', async () => {
+  const ok = client({ responses: [{ status: 200, body: { data: [{ username: 'A', status: 'invited' }], meta: { total: 1 } } }] });
+  assert.deepEqual(await ok.lfx.roster(ID), { a: 'invited' });
+  assert.equal(ok.calls[0].url, `https://api.example.test/mentorship/v1/programs/${ID}/member-management?limit=50`);
+  assert.equal(await client({ responses: [{ status: 200, body: {} }] }).lfx.roster(ID), null);
+  assert.equal(await client({ responses: [{ status: 404, body: '' }] }).lfx.roster(ID), null);
+  await assert.rejects(client({ responses: [{ status: 401, body: '' }] }).lfx.roster(ID), /HTTP 401/);
+  await assert.rejects(client({ responses: [{ status: 503, body: '' }] }).lfx.roster(ID), /HTTP 503/);
 });
 
 test('invite: POSTs the mentor invite for an LF username', async () => {

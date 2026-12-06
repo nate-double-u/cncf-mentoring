@@ -54,6 +54,7 @@ test('paths: mentorship program routes', () => {
   assert.equal(routes.paths.program(ID), `/mentorship/v1/programs/${ID}`);
   assert.equal(routes.paths.logoUpload(ID), `/mentorship/v1/programs/${ID}/logo-upload`);
   assert.equal(routes.paths.members(ID), `/mentorship/v1/programs/${ID}/members`);
+  assert.equal(routes.paths.memberManagement(ID), `/mentorship/v1/programs/${ID}/member-management?limit=50`);
 });
 
 test('paths: a program route refuses anything that is not a program id', () => {
@@ -112,11 +113,23 @@ test('pickProgramStatus / isApproved: status is lowercased; only "published" cou
   }
 });
 
-// List endpoints observed on LFX dev return { data: [...], meta }.
-test('pickMemberLfids: lowercased lfids from { data: [...] }, else null', () => {
-  assert.deepEqual(routes.pickMemberLfids({ data: [{ lfid: 'JDoe' }, { lfid: 'sam' }, {}], meta: {} }), ['jdoe', 'sam']);
-  assert.equal(routes.pickMemberLfids({}), null);
-  assert.equal(routes.pickMemberLfids(null), null);
+// The program-writer roster (GET .../member-management): { data, meta }, a row
+// per mentor in every status, with the LF username as `username`. The public
+// /members list has approved mentors only and no LF username, so it is not used.
+test('pickRoster: LF username (lowercased) to status, for every mentor', () => {
+  const resp = { data: [
+    { username: 'JDoe', status: 'invited' },
+    { username: 'sam', status: 'Approved' },
+    { username: null, status: 'invited' }, // an email-only invite: no LF account yet
+  ], meta: { total: 3 } };
+  assert.deepEqual(routes.pickRoster(resp), { jdoe: 'invited', sam: 'approved' });
+});
+
+test('pickRoster: null for an unrecognized shape or a partial roster (more rows than one page)', () => {
+  assert.equal(routes.pickRoster({}), null);
+  assert.equal(routes.pickRoster(null), null);
+  assert.equal(routes.pickRoster({ data: [{ username: 'a', status: 'approved' }], meta: { total: 51 } }), null);
+  assert.equal(routes.pickRoster({ data: [{ username: 'a' }], meta: { total: 1 } }), null);
 });
 
 const { isProgramUrl, programUrlPrefixes } = require('../lib/lfx-url');
