@@ -486,9 +486,10 @@ function isRejection(e) {
 }
 
 // Mentor states that let a program count as complete (the card moves on to
-// Mentors added): on the program, invited, or left out by --allow-lfid. Every
-// other state holds the card at LFX Approved, including any added later.
-const SETTLED = new Set(['member', 'invited', 'not on --allow-lfid']);
+// Mentors added): on the program, or invited. Every other state holds the card
+// at LFX Approved, including any added later and a mentor --allow-lfid left
+// out: the allow-list only chooses whom to invite now.
+const SETTLED = new Set(['member', 'invited']);
 
 // invite --apply. For each approved program: the card to LFX Approved, then
 // each mentor due an invite gets an intent line, the invite, and an "invited"

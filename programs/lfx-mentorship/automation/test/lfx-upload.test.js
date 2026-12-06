@@ -789,7 +789,7 @@ function inviteRunDeps(events, { errors = {}, status = 'Posted to LFX', ...overr
 test('runInvite: card to LFX Approved, an intent line and the invite per mentor, then Mentors added', async () => {
   const events = [];
   const { deps, gh, ledger } = inviteRunDeps(events);
-  const plan = { problems: [], assessments: [approved([m('ada'), m('bob', 'member'), m('cy', 'not on --allow-lfid')])] };
+  const plan = { problems: [], assessments: [approved([m('ada'), m('bob', 'member')])] };
   const result = await runInvite(plan, deps);
   assert.deepEqual(result, { stopped: null, outcomes: [{
     issue: 12, id: ID_A, invites: [{ lfid: 'ada', result: 'invited' }],
@@ -1035,4 +1035,16 @@ test('runSync: a conflicting record that appears after planning leaves the card 
   assert.equal(result[0].record.recorded, 'no');
   assert.equal(result[0].card, 'left alone: the issue\'s LFX URL is not confirmed');
   assert.deepEqual(statuses(gh), []);
+});
+
+// --allow-lfid only chooses whom to invite now. A mentor it leaves out is still
+// a mentor nobody has invited, so the program is not complete; moving the card
+// to Mentors added would be wrong, and forward-only moves could not undo it.
+test('runInvite: a mentor left out by --allow-lfid keeps the card at LFX Approved', async () => {
+  const events = [];
+  const { deps, gh } = inviteRunDeps(events);
+  const result = await runInvite({ problems: [], assessments: [approved([m('ada'), m('bob', 'not on --allow-lfid')])] }, deps);
+  assert.deepEqual(result.outcomes[0].invites, [{ lfid: 'ada', result: 'invited' }]);
+  assert.equal(result.outcomes[0].complete, false);
+  assert.deepEqual(gh.calls.filter((c) => c[0] === 'setFields').map((c) => c[2]), ['LFX Approved']);
 });
