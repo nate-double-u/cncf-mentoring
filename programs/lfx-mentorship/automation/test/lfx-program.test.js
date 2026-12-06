@@ -197,7 +197,9 @@ test('buildProgram: checked toggles come first, in form order, required, from th
     ['Inclusive Community', true, true],
   ]);
   assert.equal(payload.prerequisites[0].description, 'Upload your resume.');
-  assert.equal(payload.prerequisites[1].description, 'Complete the challenge.\n\nhttps://example.org/challenge');
+  // The LFX website's own format (lfx-self-serve mentorship.utils.ts), which it
+  // also parses back when the program is edited there.
+  assert.equal(payload.prerequisites[1].description, 'Complete the challenge.\n\nChallenge: https://example.org/challenge');
 });
 
 test('buildProgram: a checked toggle without LFX wording yet is a problem', async () => {

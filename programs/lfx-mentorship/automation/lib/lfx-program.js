@@ -100,7 +100,8 @@ function togglePrerequisite(key, chosen, toggleCopy, problems) {
     for (const e of validateCodingChallenge({ checked: true, url }).errors) {
       problems.push(CODING_CHALLENGE_PROBLEMS[e.code](e));
     }
-    description = `${description}\n\n${url}`;
+    // The LFX website joins them this way, and parses that line back on edit.
+    description = `${description}\n\nChallenge: ${url}`;
   }
   // The proposal form tells mentors every checked toggle is required.
   return { name: copy.name, description, required: true, requireFile: copy.requireFile };
