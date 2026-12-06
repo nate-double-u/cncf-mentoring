@@ -124,6 +124,19 @@ function prerequisites(chosen, { lfc102Required, toggleCopy }, problems) {
   return [...toggles, ...custom, ...courses];
 }
 
+// LFX matches a prerequisite to its applicants' tasks by name, so names must be
+// unique ignoring case (and surrounding spaces); a repeat makes the create fail.
+function duplicateNameProblems(tasks) {
+  const firstSeen = new Map();
+  const repeated = new Set();
+  for (const t of tasks) {
+    const key = String(t.name).trim().toLowerCase();
+    if (firstSeen.has(key)) repeated.add(key);
+    else firstSeen.set(key, String(t.name).trim());
+  }
+  return [...repeated].map((key) => `Two prerequisites are named "${firstSeen.get(key)}" (LFX needs each name to be unique, ignoring case).`);
+}
+
 // → { payload, problems }; payload is null whenever problems is not empty.
 //   toggleCopy: { <toggle key>: { name, description, requireFile } }; a missing
 //     entry is a problem for any program that checks that toggle.
@@ -147,6 +160,13 @@ async function buildProgram({ record, termConfig, projectId, websiteUrl, toggleC
   if (!repositoryUrl) {
     problems.push(`No repository URL: the upstream issue link "${record.upstream_issue_url ?? ''}" is not on a GitHub repository.`);
   }
+  const skills = mergeSkills(record.technologies, record.skills);
+  if (!skills.length) problems.push('The program lists no skills or technologies (LFX needs at least one).');
+  // Every prerequisite is due on the last day of the application phase.
+  const tasks = prerequisites(record.prerequisites || {}, { lfc102Required, toggleCopy }, problems)
+    .filter(Boolean)
+    .map((p) => ({ ...p, dueDate: term.applicationEndDate }));
+  problems.push(...duplicateNameProblems(tasks));
   // Converted on its own so an unclosed fence in the proposal can't swallow it.
   const upstreamLink = await markdownToHtml(`Upstream issue: <${record.upstream_issue_url}>`);
   const payload = {
@@ -155,12 +175,9 @@ async function buildProgram({ record, termConfig, projectId, websiteUrl, toggleC
     description: (await markdownToHtml(record.description)) + upstreamLink,
     repositoryUrl,
     websiteUrl,
-    skills: mergeSkills(record.technologies, record.skills),
+    skills,
     terms: [term],
-    // Every prerequisite is due on the last day of the application phase.
-    prerequisites: prerequisites(record.prerequisites || {}, { lfc102Required, toggleCopy }, problems)
-      .filter(Boolean)
-      .map((p) => ({ ...p, dueDate: term.applicationEndDate })),
+    prerequisites: tasks,
     termsAccepted: true,
   };
   return { payload: problems.length ? null : payload, problems };

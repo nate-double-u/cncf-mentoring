@@ -65,8 +65,6 @@ test('buildProgram: skills merge technologies then skills, de-duplicated ignorin
   const r = record({ technologies: 'Go, Kubernetes,, OpenTelemetry / OTLP ', skills: ' go,testing, KUBERNETES' });
   const { payload } = await buildProgram(inputs({ record: r }));
   assert.deepEqual(payload.skills, ['Go', 'Kubernetes', 'OpenTelemetry / OTLP', 'testing']);
-  const none = await buildProgram(inputs({ record: record({ technologies: null, skills: undefined }) }));
-  assert.deepEqual(none.payload.skills, []);
 });
 
 test('buildProgram: repositoryUrl is the root of the upstream issue repository', async () => {
@@ -249,4 +247,20 @@ test('buildProgram: an application end date that is not a real date is a problem
   const { payload, problems } = await buildProgram(inputs({ termConfig }));
   assert.equal(payload, null);
   assert.deepEqual(problems, ['The term config\'s end date for "applications_open" (2027-02-30) is not a valid YYYY-MM-DD date.']);
+});
+
+// LFX refuses a create whose prerequisites repeat a name (ignoring case), or
+// that has no skills. Caught here, that skips one program instead of stopping
+// the run at LFX's 400.
+test('buildProgram: two prerequisites with the same name (ignoring case) are a problem', async () => {
+  const r = withPrerequisites({ resume: true, custom: { name: ' resume ', description: 'A second resume.', file_upload: true } });
+  const { payload, problems } = await buildProgram(inputs({ record: r, toggleCopy: TOGGLE_COPY }));
+  assert.equal(payload, null);
+  assert.deepEqual(problems, ['Two prerequisites are named "Resume" (LFX needs each name to be unique, ignoring case).']);
+});
+
+test('buildProgram: a program with no skills is a problem', async () => {
+  const { payload, problems } = await buildProgram(inputs({ record: record({ technologies: ' , ', skills: '' }) }));
+  assert.equal(payload, null);
+  assert.deepEqual(problems, ['The program lists no skills or technologies (LFX needs at least one).']);
 });
