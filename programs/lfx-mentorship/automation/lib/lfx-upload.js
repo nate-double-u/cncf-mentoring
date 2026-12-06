@@ -475,14 +475,15 @@ function renderInvitePlan(plan, { env, apply }) {
 const APPROVED = 'LFX Approved';
 const MENTORS_ADDED = 'Mentors added';
 
-// The mentorship API's own refusals of an invite, all returned before it sends
-// the invitation email (its respond.go mapError): 400 invalid input, 404 no
-// such user, 409 already a mentor, 422 a database constraint. Any other
-// failure (408, 429, 5xx, the network) leaves the outcome unknown.
-const INVITE_REFUSALS = new Set([400, 404, 409, 422]);
+// The mentorship API's own refusals (its respond.go mapError), all returned
+// before it changes anything: 400 invalid input, 404 not found (for an invite,
+// no such user), 409 a conflict (for an invite, already a mentor), 422 a
+// database constraint. Any other failure (408, 429, 5xx, the network) leaves
+// the outcome unknown.
+const API_REFUSALS = new Set([400, 404, 409, 422]);
 
-function isRejection(e) {
-  return e instanceof LfxHttpError && INVITE_REFUSALS.has(e.status);
+function isApiRefusal(e) {
+  return e instanceof LfxHttpError && API_REFUSALS.has(e.status);
 }
 
 // Mentor states that let a program count as complete (the card moves on to
@@ -510,7 +511,7 @@ async function runInvite(plan, { lfx, ledger, gh, board, sleep, now }) {
       try {
         await lfx.invite(id, lfid);
       } catch (e) {
-        if (!isRejection(e)) return { stopped: { issue, lfid, error: e.message }, outcomes };
+        if (!isApiRefusal(e)) return { stopped: { issue, lfid, error: e.message }, outcomes };
         ledger.append({ type: 'invite-rejected', issue, id, lfid, at: now() });
         invites.push({ lfid, result: `rejected: ${e.message}` });
         continue;
