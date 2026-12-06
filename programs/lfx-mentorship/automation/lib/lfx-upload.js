@@ -61,6 +61,15 @@ function knownProgramId({ record, comments, ledger }) {
   return null;
 }
 
+// The issue's last create-intent line when no "created" or "create-refused"
+// line settles it (each intent is settled by one of those), else null.
+function unresolvedCreate(ledger, issue) {
+  const lines = (ledger || []).filter((r) => r.issue === issue);
+  const intents = lines.filter((r) => r.type === 'create-intent');
+  const settled = lines.filter((r) => r.type === 'created' || r.type === 'create-refused').length;
+  return intents.length > settled ? intents[intents.length - 1] : null;
+}
+
 async function assessCreate({ record, termConfig, projectsYaml, toggleCopy, lfc102Required, artwork, comments, ledger, lfx }) {
   const issue = record.issue_number;
   const known = knownProgramId({ record, comments, ledger });
@@ -78,6 +87,15 @@ async function assessCreate({ record, termConfig, projectsYaml, toggleCopy, lfc1
         : { problem: `${record.cncf_project} is not in projects.yml.` };
     }
     return exists;
+  }
+  // A create whose outcome is unknown may have made the program: whatever the
+  // name check says now (the export may have renamed it), never send another.
+  const unresolved = unresolvedCreate(ledger, issue);
+  if (unresolved) {
+    return { issue, action: 'unresolved', payload: null, problems: [
+      `An earlier run sent the create for #${issue} ("${unresolved.name}") but recorded no outcome, so LFX may have it. `
+      + `If LFX has it, record it with /lfx-url on #${issue}; if not, delete that create-intent line from the run ledger. Then re-run.`,
+    ] };
   }
 
   const problems = [];
@@ -106,13 +124,10 @@ async function assessCreate({ record, termConfig, projectsYaml, toggleCopy, lfc1
       problems: ['LFX gave an unrecognized answer about whether the name is free (see lib/lfx-routes.js).'] };
   }
   if (!available) {
-    const ours = (ledger || []).some((r) => r.type === 'create-intent' && r.issue === issue);
-    const problem = ours
-      ? `An earlier run sent the create for this program but recorded no id; LFX now has a program named "${name}". `
-        + `Find it on LFX and record it with /lfx-url on #${issue}, then re-run.`
-      : `A program named "${name}" already exists on LFX, id unknown here. `
-        + `If it is this proposal's, record it with /lfx-url on #${issue} and re-run.`;
-    return { issue, action: 'name-taken', payload: null, problems: [problem] };
+    return { issue, action: 'name-taken', payload: null, problems: [
+      `A program named "${name}" already exists on LFX, id unknown here. `
+      + `If it is this proposal's, record it with /lfx-url on #${issue} and re-run.`,
+    ] };
   }
   const logo = resolveLogo({ project, paths: artwork.paths, overrides: artwork.overrides });
   return { issue, action: 'create', problems, payload: built.payload, logo };
@@ -165,7 +180,7 @@ function renderCreatePlan(plan, { env, apply }) {
     return [`LFX create (${env.name}) stopped before doing anything:`, ...plan.problems.map((p) => `  - ${p}`)].join('\n');
   }
   const lines = [`LFX create (${env.name}), ${plan.assessments.length} programs:`];
-  const count = { create: 0, exists: 0, blocked: 0, 'name-taken': 0, logo: 0 };
+  const count = { create: 0, exists: 0, blocked: 0, 'name-taken': 0, unresolved: 0, logo: 0 };
   for (const a of plan.assessments) {
     count[a.action] += 1;
     const head = `  #${a.issue} ${a.action.padEnd(11)}`;
@@ -186,7 +201,7 @@ function renderCreatePlan(plan, { env, apply }) {
     }
   }
   lines.push(`${count.create} to create, ${count.exists} already created, ${count.blocked} blocked, `
-    + `${count['name-taken']} name taken; ${count.logo} needs a logo.`);
+    + `${count['name-taken']} name taken${count.unresolved ? `, ${count.unresolved} unresolved` : ''}; ${count.logo} needs a logo.`);
   if (!apply) lines.push('Dry run: nothing was written. Re-run with --apply to create.');
   return lines.join('\n');
 }
@@ -235,8 +250,10 @@ async function runCreate(plan, { lfx, ledger, artwork, now }) {
     try {
       id = await lfx.createProgram(a.payload);
     } catch (e) {
-      // LFX may or may not have made it. Stop: the dangling intent line makes
-      // the next run's name check say so instead of creating it twice.
+      // A refusal settles the intent, so a later run may try again once the
+      // cause is fixed. Anything else leaves it unresolved: LFX may have made
+      // the program, and the next run will not create another. Either way, stop.
+      if (isApiRefusal(e)) ledger.append({ type: 'create-refused', issue, error: e.message, at: now() });
       return { stopped: { issue, error: e.message }, outcomes };
     }
     ledger.append({ type: 'created', issue, id, at: now() });

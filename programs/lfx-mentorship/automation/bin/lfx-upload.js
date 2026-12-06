@@ -125,7 +125,7 @@ async function main(argv) {
     });
     console.log(upload.renderCreatePlan(plan, { env, apply: opts.apply }));
     if (plan.problems.length) return 1;
-    let failed = plan.assessments.some((a) => a.action === 'blocked' || a.action === 'name-taken');
+    let failed = plan.assessments.some((a) => ['blocked', 'name-taken', 'unresolved'].includes(a.action));
     if (opts.apply) {
       const result = await upload.runCreate(plan, { lfx, ledger, artwork, now });
       console.log(upload.renderCreateResult(result));

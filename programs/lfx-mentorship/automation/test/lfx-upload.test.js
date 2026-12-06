@@ -165,11 +165,29 @@ test('assessCreate: a name already taken on LFX is never created; recovery is /l
   ]);
 });
 
-test('assessCreate: a taken name after an unfinished create of ours says so', async () => {
-  const ledger = [{ type: 'create-intent', issue: 12, name: 'CNCF - OpenWorkflow: Test Program (2027 Term 1)' }];
-  const a = await assessCreate(assessInputs({ lfx: fakeLfx({ available: false }), ledger }));
-  assert.equal(a.action, 'name-taken');
-  assert.match(a.problems[0], /^An earlier run sent the create for this program but recorded no id; LFX now has a program named "CNCF - OpenWorkflow: Test Program \(2027 Term 1\)"\. Find it on LFX and record it with \/lfx-url on #12, then re-run\.$/);
+// A create whose outcome is unknown (an intent line, no "created" or
+// "create-refused" line) may have made the program. Whatever the name check
+// says now (the export may have renamed it), never create another one.
+// LOCKED: regression for duplicate LFX programs (an unsettled create plus a free name created a second program; PR 260 review, 2026-12-05).
+test('assessCreate: an earlier create with an unknown outcome blocks a new one, even with the name free', async () => {
+  for (const available of [true, false]) {
+    const lfx = fakeLfx({ available });
+    const ledger = [{ type: 'create-intent', issue: 12, name: 'An older name' }];
+    const a = await assessCreate(assessInputs({ lfx, ledger }));
+    assert.equal(a.action, 'unresolved', String(available));
+    assert.equal(a.payload, null);
+    assert.deepEqual(a.problems, ['An earlier run sent the create for #12 ("An older name") but recorded no outcome, so LFX may '
+      + 'have it. If LFX has it, record it with /lfx-url on #12; if not, delete that create-intent line from the run ledger. Then re-run.']);
+    assert.deepEqual(lfx.calls, []);
+  }
+});
+
+test('assessCreate: a create LFX refused is settled, so the program can be created again', async () => {
+  const ledger = [
+    { type: 'create-intent', issue: 12, name: 'x' }, { type: 'create-refused', issue: 12 },
+  ];
+  const a = await assessCreate(assessInputs({ ledger }));
+  assert.equal(a.action, 'create');
 });
 
 test('assessCreate: an unrecognized name-availability answer blocks the program', async () => {
@@ -1047,4 +1065,34 @@ test('runInvite: a mentor left out by --allow-lfid keeps the card at LFX Approve
   assert.deepEqual(result.outcomes[0].invites, [{ lfid: 'ada', result: 'invited' }]);
   assert.equal(result.outcomes[0].complete, false);
   assert.deepEqual(gh.calls.filter((c) => c[0] === 'setFields').map((c) => c[2]), ['LFX Approved']);
+});
+
+test('runCreate: a create LFX refuses is recorded as refused (the run still stops); an unknown failure is not', async () => {
+  for (const [error, lines] of [
+    [httpError(400), [['create-intent', 12], ['create-refused', 12]]],
+    [httpError(503), [['create-intent', 12]]],
+  ]) {
+    const events = [];
+    const ledger = loggingLedger(events);
+    const result = await runCreate({ problems: [], assessments: [toCreate()] },
+      { lfx: writeLfx(events, { createError: error }), ledger, artwork: writeArtwork(events), now: NOW });
+    assert.equal(result.stopped.issue, 12);
+    assert.deepEqual(ledger.lines.map((r) => [r.type, r.issue]), lines, error.message);
+  }
+});
+
+test('assessCreate: after a refused create, a taken name is reported as someone else\'s', async () => {
+  const ledger = [{ type: 'create-intent', issue: 12, name: 'x' }, { type: 'create-refused', issue: 12 }];
+  const a = await assessCreate(assessInputs({ lfx: fakeLfx({ available: false }), ledger }));
+  assert.equal(a.action, 'name-taken');
+  assert.match(a.problems[0], /^A program named ".*" already exists on LFX, id unknown here\./);
+});
+
+test('renderCreatePlan: an unresolved create is listed with its problem and counted', () => {
+  const plan = { problems: [], assessments: [
+    { issue: 12, action: 'unresolved', payload: null, problems: ['An earlier run sent the create for #12.'] },
+  ] };
+  const lines = renderCreatePlan(plan, { env: DEV, apply: false }).split('\n');
+  assert.deepEqual(lines.slice(1, 3), ['  #12 unresolved', '               - An earlier run sent the create for #12.']);
+  assert.equal(lines[3], '0 to create, 0 already created, 0 blocked, 0 name taken, 1 unresolved; 0 needs a logo.');
 });
