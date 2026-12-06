@@ -475,9 +475,14 @@ function renderInvitePlan(plan, { env, apply }) {
 const APPROVED = 'LFX Approved';
 const MENTORS_ADDED = 'Mentors added';
 
-// A definite refusal of one username (any 4xx but auth): no email went out.
+// The mentorship API's own refusals of an invite, all returned before it sends
+// the invitation email (its respond.go mapError): 400 invalid input, 404 no
+// such user, 409 already a mentor, 422 a database constraint. Any other
+// failure (408, 429, 5xx, the network) leaves the outcome unknown.
+const INVITE_REFUSALS = new Set([400, 404, 409, 422]);
+
 function isRejection(e) {
-  return e instanceof LfxHttpError && e.status >= 400 && e.status < 500 && e.status !== 401 && e.status !== 403;
+  return e instanceof LfxHttpError && INVITE_REFUSALS.has(e.status);
 }
 
 // Mentor states that let a program count as complete (the card moves on to

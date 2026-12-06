@@ -823,8 +823,9 @@ test('runInvite: a username LFX rejects is reported and the run goes on; the car
   assert.deepEqual(gh.calls.filter((c) => c[0] === 'setFields').map((c) => c[2]), ['LFX Approved']);
 });
 
+// LOCKED: regression for re-sending invitation emails (a timeout or rate limit counted as a refusal; PR 260 review, 2026-12-05).
 test('runInvite: auth, server and network errors stop the run, leaving the intent line', async () => {
-  for (const error of [httpError(401), httpError(403), httpError(503), new Error('POST /members failed: socket hang up')]) {
+  for (const error of [httpError(401), httpError(403), httpError(408), httpError(429), httpError(503), new Error('POST /members failed: socket hang up')]) {
     const events = [];
     const { deps, ledger } = inviteRunDeps(events, { errors: { ada: error } });
     const plan = { problems: [], assessments: [approved([m('ada'), m('bob')]), approved([m('cy')], { issue: 13, id: ID_B })] };
@@ -1008,4 +1009,19 @@ test('recordProgram: a record under the legacy URL for the same program counts a
   assert.equal(r.recorded, 'already');
   assert.equal(r.card, 'moved to Posted to LFX');
   assert.equal(gh.calls.filter((c) => c[0] === 'postComment').length, 0);
+});
+
+// Only the mentorship API's own refusals, all returned before it sends the
+// invitation email, settle an invite: 400 invalid input, 404 no such user,
+// 409 already a mentor, 422 a database constraint (its respond.go mapError).
+test('runInvite: the API refusals 400, 404, 409 and 422 are recorded as rejected and the run goes on', async () => {
+  for (const status of [400, 404, 409, 422]) {
+    const events = [];
+    const { deps, ledger } = inviteRunDeps(events, { errors: { bad: httpError(status) } });
+    const result = await runInvite({ problems: [], assessments: [approved([m('bad'), m('ada')])] }, deps);
+    assert.equal(result.stopped, null, String(status));
+    assert.deepEqual(ledger.lines.map((r) => [r.type, r.lfid]), [
+      ['invite-intent', 'bad'], ['invite-rejected', 'bad'], ['invite-intent', 'ada'], ['invited', 'ada'],
+    ], String(status));
+  }
 });
