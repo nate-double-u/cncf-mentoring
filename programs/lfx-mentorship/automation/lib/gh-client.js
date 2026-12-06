@@ -87,6 +87,11 @@ function createGhClient({ repo, projectId, fields, exec }) {
       return subs.map((s) => s.id);
     },
 
+    // 'open' or 'closed', read live (the LFX uploader checks it before writing to LFX).
+    async issueState({ number }) {
+      return (await exec(['api', `repos/${repo}/issues/${number}`, '--jq', '.state'])).trim();
+    },
+
     // The GraphQL data in the shape lib/board.js readStatusWithRetry reads.
     async readStatus({ itemId }) {
       return JSON.parse(await gql(READ_STATUS, { itemId })).data;

@@ -187,3 +187,9 @@ test('postComment: posts the body as one argument and returns the comment id', a
   assert.deepEqual(await client(exec).postComment({ number: 12, body }), { id: 99 });
   assert.deepEqual(exec.calls[0], ['api', 'repos/o/r/issues/12/comments', '-f', `body=${body}`]);
 });
+
+test('issueState: reads whether an issue is open or closed', async () => {
+  const exec = fakeExec(['closed\n']);
+  assert.equal(await client(exec).issueState({ number: 12 }), 'closed');
+  assert.deepEqual(exec.calls[0], ['api', 'repos/o/r/issues/12', '--jq', '.state']);
+});
