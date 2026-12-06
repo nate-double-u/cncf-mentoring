@@ -491,7 +491,7 @@ function recordInputs(overrides = {}) {
 test('recordProgram: without a site URL for the environment, nothing is posted', async () => {
   const gh = recordGh();
   const r = await recordProgram(recordInputs({ env: DEV_NO_SITE, gh }));
-  assert.deepEqual(r, { issue: 12, id: ID_A, recorded: 'no', note: 'The LFX dev site URL is not configured in lib/lfx-routes.js, so this program can\'t be recorded yet.' });
+  assert.deepEqual(r, { issue: 12, id: ID_A, recorded: 'no', reason: 'no-site', note: 'The LFX dev site URL is not configured in lib/lfx-routes.js, so this program can\'t be recorded yet.' });
   assert.deepEqual(gh.calls, []);
 });
 
@@ -541,7 +541,7 @@ test('recordProgram: an issue that already records this URL gets no new command'
 test('recordProgram: an issue recording a different URL is reported and left alone', async () => {
   const gh = recordGh({ comments: [[botRecord(ID_B)]] });
   const r = await recordProgram(recordInputs({ gh }));
-  assert.deepEqual(r, { issue: 12, id: ID_A, url: URL_A, recorded: 'no',
+  assert.deepEqual(r, { issue: 12, id: ID_A, url: URL_A, recorded: 'no', reason: 'conflict',
     note: `#12 already records a different LFX URL (https://mentorship.linuxfoundation.org/programs/${ID_B}); not changing it.` });
   assert.deepEqual(gh.calls.map((c) => c[0]), ['listComments']);
 });
@@ -1024,4 +1024,15 @@ test('runInvite: the API refusals 400, 404, 409 and 422 are recorded as rejected
       ['invite-intent', 'bad'], ['invite-rejected', 'bad'], ['invite-intent', 'ada'], ['invited', 'ada'],
     ], String(status));
   }
+});
+
+// The plan saw no record; by the time sync runs, a record for another program
+// has appeared. recordProgram finds the conflict, so the card must stay put.
+test('runSync: a conflicting record that appears after planning leaves the card alone', async () => {
+  const gh = recordGh({ comments: [[botRecord(ID_B)]], status: 'Exported' });
+  const result = await runSync({ problems: [], assessments: [syncItem({ recordedUrl: '' })] },
+    { env: PROD_SITE, gh, board: BOARD, sleep: noSleep });
+  assert.equal(result[0].record.recorded, 'no');
+  assert.equal(result[0].card, 'left alone: the issue\'s LFX URL is not confirmed');
+  assert.deepEqual(statuses(gh), []);
 });

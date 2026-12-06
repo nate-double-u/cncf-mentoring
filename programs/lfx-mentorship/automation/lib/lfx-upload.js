@@ -305,15 +305,15 @@ async function waitForRecord({ issue, id, env, gh, sleep, waitTries, waitMs }) {
 // the command and waits for the bot, never writes the record itself.
 async function recordProgram({ issue, id, env, gh, board, sleep, waitTries = 10, waitMs = 3000 }) {
   if (!env.siteBase) {
-    return { issue, id, recorded: 'no', note: `The LFX ${env.name} site URL is not configured in lib/lfx-routes.js, so this program can't be recorded yet.` };
+    return { issue, id, recorded: 'no', reason: 'no-site', note: `The LFX ${env.name} site URL is not configured in lib/lfx-routes.js, so this program can't be recorded yet.` };
   }
   const url = programUrl(env, id);
   if (!isProgramUrl(programUrlPrefixes(env.repo), url)) {
-    return { issue, id, recorded: 'no', note: `${env.repo} does not accept ${url} (PROGRAM_URL_PREFIXES in lib/lfx-url.js).` };
+    return { issue, id, recorded: 'no', reason: 'not-accepted', note: `${env.repo} does not accept ${url} (PROGRAM_URL_PREFIXES in lib/lfx-url.js).` };
   }
   const existing = parseRecordedLfxUrl(await gh.listComments({ number: issue }));
   if (existing && !namesProgram(existing, id, env)) {
-    return { issue, id, url, recorded: 'no', note: `#${issue} already records a different LFX URL (${existing}); not changing it.` };
+    return { issue, id, url, recorded: 'no', reason: 'conflict', note: `#${issue} already records a different LFX URL (${existing}); not changing it.` };
   }
   let recorded = 'already';
   if (!existing) {
@@ -584,7 +584,9 @@ async function runSync(plan, { env, gh, board, sleep, waitTries, waitMs }) {
     if (!a.target) continue;
     const { issue, id } = a;
     const rec = await recordProgram({ issue, id, env, gh, board, sleep, waitTries, waitMs });
-    const confirmed = rec.recorded === 'posted' || rec.recorded === 'already' || (rec.recorded === 'no' && !a.recordedUrl);
+    // Only an environment that can't record yet (no site URL) lets the card
+    // follow LFX without a record; a conflict, even one found only now, never does.
+    const confirmed = rec.recorded === 'posted' || rec.recorded === 'already' || rec.reason === 'no-site';
     const card = confirmed
       ? (await updateCard({ issue, url: null, target: a.target, gh, board, sleep })).card
       : "left alone: the issue's LFX URL is not confirmed";
