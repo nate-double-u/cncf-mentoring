@@ -41,6 +41,12 @@ function uploadLedgerPath(baseDir, env, identity) {
   return path.join(baseDir, RUNS_DIR, `lfx-upload-${env.name}-${identity.year}-t${identity.number}.jsonl`);
 }
 
+// Program ids compared ignoring case (a UUID may be written in either case;
+// ledger lines written before ids were lowercased may be uppercase).
+function sameId(a, b) {
+  return String(a).toLowerCase() === String(b).toLowerCase();
+}
+
 // The id of a program that was already created, from the first source that
 // has one: the bot's /lfx-url record on the issue (only github-actions[bot]
 // comments count), the export's lfx_url, then this run's ledger. null when
@@ -51,7 +57,7 @@ function knownProgramId({ record, comments, ledger }) {
   const fromExport = programIdFromUrl(record.lfx_url);
   if (fromExport) return { id: fromExport, source: 'export' };
   const created = (ledger || []).filter((r) => r.type === 'created' && r.issue === record.issue_number);
-  if (created.length) return { id: created[created.length - 1].id, source: 'ledger' };
+  if (created.length) return { id: String(created[created.length - 1].id).toLowerCase(), source: 'ledger' };
   return null;
 }
 
@@ -62,8 +68,8 @@ async function assessCreate({ record, termConfig, projectsYaml, toggleCopy, lfc1
     const exists = { issue, action: 'exists', id: known.id, source: known.source, problems: [] };
     // A logo is retried only on a program this tool created and has no logo
     // line for; a program made by hand is left alone.
-    const ours = (ledger || []).some((r) => r.type === 'created' && r.issue === issue && r.id === known.id);
-    const logoDone = (ledger || []).some((r) => r.type === 'logo' && r.id === known.id);
+    const ours = (ledger || []).some((r) => r.type === 'created' && r.issue === issue && sameId(r.id, known.id));
+    const logoDone = (ledger || []).some((r) => r.type === 'logo' && sameId(r.id, known.id));
     if (ours && !logoDone) {
       const project = findProject(projectsYaml, record.cncf_project);
       exists.retryLogo = true;
@@ -390,7 +396,7 @@ function mentorState({ lfid, id, roster, ledger, allowLfid }) {
     const status = roster[lfid];
     return Object.hasOwn(ROSTER_STATES, status) ? ROSTER_STATES[status] : `unknown roster status: ${status}`;
   }
-  const lines = (ledger || []).filter((r) => r.id === id && r.lfid === lfid);
+  const lines = (ledger || []).filter((r) => sameId(r.id, id) && r.lfid === lfid);
   if (lines.some((r) => r.type === 'invited')) return 'invited';
   // Each intent is settled by a rejection (no email went out); one left over
   // means an invite may have been sent.

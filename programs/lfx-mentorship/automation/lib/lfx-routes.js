@@ -60,7 +60,7 @@ const PROGRAM_ID_RE = new RegExp(`^${UUID_PATTERN}$`);
 
 function programId(id) {
   if (!PROGRAM_ID_RE.test(String(id))) throw new Error(`Not an LFX program id: ${id}`);
-  return String(id);
+  return String(id).toLowerCase();
 }
 
 const enc = encodeURIComponent;
@@ -108,7 +108,7 @@ function pickNameAvailable(resp) {
 
 // Create answers 201 with the program, including its id and status "pending".
 function pickProgramId(resp) {
-  return resp && PROGRAM_ID_RE.test(String(resp.id)) ? String(resp.id) : null;
+  return resp && PROGRAM_ID_RE.test(String(resp.id)) ? String(resp.id).toLowerCase() : null;
 }
 
 // A program read carries its status (see isApproved for the values).
@@ -149,12 +149,13 @@ function programUrl(env, id) {
   return `${env.siteBase}${programId(id)}`;
 }
 
-// The program id is the UUID that ends a program URL.
+// The program id is the UUID that ends a program URL. Ids are kept lowercase
+// wherever they enter the uploader, so comparisons can't miss on case.
 const URL_ID_RE = new RegExp(`/(${UUID_PATTERN})$`);
 
 function programIdFromUrl(url) {
   const m = String(url || '').match(URL_ID_RE);
-  return m ? m[1] : null;
+  return m ? m[1].toLowerCase() : null;
 }
 
 module.exports = {

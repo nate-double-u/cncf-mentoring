@@ -984,3 +984,17 @@ test('renderSyncResult: each record line, then the card', () => {
     '               card moved to LFX Approved',
   ].join('\n'));
 });
+
+// Ledger lines and recorded URLs must match whatever the id's case.
+test('an uppercase program id still matches its ledger lines (logo retry, invites)', async () => {
+  const HEX = 'abcdef12-3456-4abc-8def-abcdef123456';
+  const upperUrl = `https://mentorship.linuxfoundation.org/programs/${HEX.toUpperCase()}`;
+  const upperRecord = { user: BOT, body: `LFX URL recorded from @nate-double-u: ${upperUrl}` };
+  const created = { type: 'created', issue: 12, id: HEX.toUpperCase() };
+  const a = await assessCreate(assessInputs({ comments: [upperRecord], ledger: [created] }));
+  assert.equal(a.id, HEX);
+  assert.equal(a.retryLogo, true);
+  const ledger = [{ type: 'invite-intent', issue: 12, id: HEX.toUpperCase(), lfid: 'ada' }, { type: 'invited', issue: 12, id: HEX.toUpperCase(), lfid: 'ada' }];
+  const inv = await assessInvite(inviteInputs({ ledger, record: { ...record({ mentors: [mentor('ada')] }), lfx_url: `https://mentorship.linuxfoundation.org/programs/${HEX}` } }));
+  assert.equal(inv.mentors[0].state, 'invited');
+});

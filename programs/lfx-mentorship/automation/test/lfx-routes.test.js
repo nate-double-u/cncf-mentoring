@@ -169,3 +169,11 @@ test('programIdFromUrl: the id is the UUID at the end of a program URL', () => {
   assert.equal(routes.programIdFromUrl(`https://x/${ID}/extra`), null);
   assert.equal(routes.programIdFromUrl(`https://x/a${ID}`), null);
 });
+
+// A program id is a UUID in any hex case; the uploader keeps them lowercase so
+// ledger and record comparisons can't miss on case.
+test('program ids are lowercased wherever they enter: a recorded URL or a create response', () => {
+  const upper = ID.toUpperCase();
+  assert.equal(routes.programIdFromUrl(`https://mentorship.linuxfoundation.org/programs/${upper}`), ID);
+  assert.equal(routes.pickProgramId({ id: upper, status: 'pending' }), ID);
+});
