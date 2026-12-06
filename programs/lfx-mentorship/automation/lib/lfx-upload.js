@@ -153,13 +153,26 @@ function selectRun(exportData, env, only) {
   return selectPrograms(exportData, only);
 }
 
+// The export keeps a program after its proposal is withdrawn (applyStickyExport
+// carries it forward), so each issue's live state is read before anything is
+// written to LFX: a closed issue is skipped. issueState(number) -> 'open' |
+// 'closed' is required, under --no-github too (it is a read, not a write).
+function requireIssueState(issueState) {
+  if (typeof issueState !== 'function') throw new Error('An issue state reader is required: closed issues must never reach LFX.');
+}
+
 // Assess every selected program for `create`. Reads only. A non-empty
 // problems list means the run must not go ahead at all.
-async function planCreate({ exportData, env, only, gh, ...deps }) {
+async function planCreate({ exportData, env, only, gh, issueState, ...deps }) {
+  requireIssueState(issueState);
   const { programs, problems } = selectRun(exportData, env, only);
   if (problems.length) return { problems, assessments: [] };
   const assessments = [];
   for (const record of programs) {
+    if (await issueState(record.issue_number) === 'closed') {
+      assessments.push({ issue: record.issue_number, action: 'closed', problems: [] });
+      continue;
+    }
     const comments = gh ? await gh.listComments({ number: record.issue_number }) : null;
     assessments.push(await assessCreate({ ...deps, record, comments }));
   }
@@ -180,7 +193,7 @@ function renderCreatePlan(plan, { env, apply }) {
     return [`LFX create (${env.name}) stopped before doing anything:`, ...plan.problems.map((p) => `  - ${p}`)].join('\n');
   }
   const lines = [`LFX create (${env.name}), ${plan.assessments.length} programs:`];
-  const count = { create: 0, exists: 0, blocked: 0, 'name-taken': 0, unresolved: 0, logo: 0 };
+  const count = { create: 0, exists: 0, blocked: 0, 'name-taken': 0, unresolved: 0, closed: 0, logo: 0 };
   for (const a of plan.assessments) {
     count[a.action] += 1;
     const head = `  #${a.issue} ${a.action.padEnd(11)}`;
@@ -192,6 +205,8 @@ function renderCreatePlan(plan, { env, apply }) {
       } else {
         lines.push(`${DETAIL}logo ${a.logo.path}`);
       }
+    } else if (a.action === 'closed') {
+      lines.push(`${head} the issue is closed; not sent to LFX`);
     } else if (a.action === 'exists') {
       lines.push(`${head} ${a.id} (from ${SOURCES[a.source]})`);
       if (a.retryLogo) lines.push(a.logo.problem ? `${DETAIL}needs logo: ${a.logo.problem}` : `${DETAIL}logo retry ${a.logo.path}`);
@@ -201,7 +216,8 @@ function renderCreatePlan(plan, { env, apply }) {
     }
   }
   lines.push(`${count.create} to create, ${count.exists} already created, ${count.blocked} blocked, `
-    + `${count['name-taken']} name taken${count.unresolved ? `, ${count.unresolved} unresolved` : ''}; ${count.logo} needs a logo.`);
+    + `${count['name-taken']} name taken${count.unresolved ? `, ${count.unresolved} unresolved` : ''}`
+    + `${count.closed ? `, ${count.closed} closed` : ''}; ${count.logo} needs a logo.`);
   if (!apply) lines.push('Dry run: nothing was written. Re-run with --apply to create.');
   return lines.join('\n');
 }
@@ -432,7 +448,8 @@ function mentorState({ lfid, id, roster, ledger, allowLfid }) {
 
 // Assess every selected program for `invite`. Reads only. A non-empty
 // problems list means the run must not go ahead at all.
-async function planInvite({ exportData, env, only, gh, ledger, allowLfid, lfx }) {
+async function planInvite({ exportData, env, only, gh, ledger, allowLfid, lfx, issueState }) {
+  requireIssueState(issueState);
   const { programs, problems } = selectRun(exportData, env, only);
   if (problems.length) return { problems, assessments: [] };
   if (env.name !== 'prod' && !allowLfid) {
@@ -441,6 +458,10 @@ async function planInvite({ exportData, env, only, gh, ledger, allowLfid, lfx })
   const allow = allowLfid ? allowLfid.map((l) => String(l).trim().toLowerCase()) : null;
   const assessments = [];
   for (const record of programs) {
+    if (await issueState(record.issue_number) === 'closed') {
+      assessments.push({ issue: record.issue_number, action: 'closed' });
+      continue;
+    }
     const comments = gh ? await gh.listComments({ number: record.issue_number }) : null;
     assessments.push(await assessInvite({ record, comments, ledger, allowLfid: allow, lfx }));
   }
@@ -464,7 +485,7 @@ function renderInvitePlan(plan, { env, apply }) {
     return [`LFX invite (${env.name}) stopped before doing anything:`, ...plan.problems.map((p) => `  - ${p}`)].join('\n');
   }
   const lines = [`LFX invite (${env.name}), ${plan.assessments.length} programs:`];
-  const count = { invites: 0, approved: 0, 'not-approved': 0, 'not-created': 0, 'unknown-on-lfx': 0 };
+  const count = { invites: 0, approved: 0, 'not-approved': 0, 'not-created': 0, 'unknown-on-lfx': 0, closed: 0 };
   for (const a of plan.assessments) {
     if (a.action === 'invite') {
       count.approved += 1;
@@ -481,10 +502,12 @@ function renderInvitePlan(plan, { env, apply }) {
       if (a.action === 'not-created') lines.push(`  #${a.issue} not created yet`);
       if (a.action === 'not-approved') lines.push(`  #${a.issue} not approved ${a.id} (LFX status: ${a.status})`);
       if (a.action === 'unknown-on-lfx') lines.push(`  #${a.issue} unknown on LFX ${a.id}`);
+      if (a.action === 'closed') lines.push(`  #${a.issue} closed: the issue is closed; nobody is invited`);
     }
   }
   lines.push(`${count.invites} to invite in ${count.approved} approved program${count.approved === 1 ? '' : 's'}; `
-    + `${count['not-approved']} not approved yet, ${count['not-created']} not created, ${count['unknown-on-lfx']} unknown on LFX.`);
+    + `${count['not-approved']} not approved yet, ${count['not-created']} not created, ${count['unknown-on-lfx']} unknown on LFX`
+    + `${count.closed ? `, ${count.closed} closed` : ''}.`);
   if (!apply) lines.push('Dry run: nothing was written. Re-run with --apply to invite.');
   return lines.join('\n');
 }

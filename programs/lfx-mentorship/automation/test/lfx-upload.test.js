@@ -222,9 +222,13 @@ const second = () => record({
   program_name_full: 'CNCF - OpenWorkflow: Second Program (2027 Term 1)',
 });
 
+// Live issue state, read before anything is written to LFX.
+const allOpen = async () => 'open';
+const closedIssues = (...closed) => async (number) => (closed.includes(number) ? 'closed' : 'open');
+
 function planInputs(overrides = {}) {
   const { record: _r, comments: _c, ...shared } = assessInputs();
-  return { ...shared, env: DEV, exportData: exportOf(record(), second()), only: null, gh: fakeGh(), ...overrides };
+  return { ...shared, env: DEV, exportData: exportOf(record(), second()), only: null, gh: fakeGh(), issueState: allOpen, ...overrides };
 }
 
 test('planCreate: assesses every program, reading each issue\'s comments', async () => {
@@ -719,7 +723,7 @@ function invitePlanInputs(overrides = {}) {
   const recorded = (r) => ({ ...r, lfx_url: `https://mentorship.linuxfoundation.org/programs/${ID_A}` });
   return {
     exportData: exportOf(recorded(record({ mentors: [mentor('nate-double-u')] })), second()),
-    env: DEV, only: null, gh: null, ledger: [], allowLfid: ['Nate-Double-U'], lfx: inviteLfx(), ...overrides,
+    env: DEV, only: null, gh: null, ledger: [], allowLfid: ['Nate-Double-U'], lfx: inviteLfx(), issueState: allOpen, ...overrides,
   };
 }
 
@@ -1095,4 +1099,39 @@ test('renderCreatePlan: an unresolved create is listed with its problem and coun
   const lines = renderCreatePlan(plan, { env: DEV, apply: false }).split('\n');
   assert.deepEqual(lines.slice(1, 3), ['  #12 unresolved', '               - An earlier run sent the create for #12.']);
   assert.equal(lines[3], '0 to create, 0 already created, 0 blocked, 0 name taken, 1 unresolved; 0 needs a logo.');
+});
+
+// The export keeps a program after its proposal is withdrawn (applyStickyExport
+// carries it forward), so the live issue decides: a closed issue is never
+// created on LFX nor has its mentors invited. Read even under --no-github.
+// LOCKED: regression for withdrawn proposals reaching LFX (the export carries closed issues forward; PR 260 review, 2026-12-05).
+test('planCreate and planInvite: a closed issue is skipped before any LFX call or comment read', async () => {
+  const lfx = fakeLfx();
+  const gh = fakeGh();
+  const create = await planCreate(planInputs({ issueState: closedIssues(12), lfx, gh }));
+  assert.deepEqual(create.assessments.map((a) => [a.issue, a.action]), [[12, 'closed'], [13, 'create']]);
+  assert.deepEqual(gh.calls, [['listComments', 13]]);
+  assert.equal(lfx.calls.filter((c) => c[0] === 'projectUids').length, 1);
+  const ilfx = inviteLfx();
+  const invite = await planInvite(invitePlanInputs({ issueState: closedIssues(12), lfx: ilfx }));
+  assert.deepEqual(invite.assessments.map((a) => [a.issue, a.action]), [[12, 'closed'], [13, 'not-created']]);
+  assert.deepEqual(ilfx.calls, []);
+});
+
+test('planCreate and planInvite: the issue-state reader is required', async () => {
+  await assert.rejects(planCreate(planInputs({ issueState: undefined })), /issue state/);
+  await assert.rejects(planInvite(invitePlanInputs({ issueState: undefined })), /issue state/);
+});
+
+test('renderCreatePlan and renderInvitePlan: a closed issue is listed as skipped and counted', () => {
+  const create = renderCreatePlan({ problems: [], assessments: [{ issue: 12, action: 'closed', problems: [] }] }, { env: DEV, apply: false }).split('\n');
+  assert.deepEqual(create.slice(1, 3), [
+    '  #12 closed      the issue is closed; not sent to LFX',
+    '0 to create, 0 already created, 0 blocked, 0 name taken, 1 closed; 0 needs a logo.',
+  ]);
+  const invite = renderInvitePlan({ problems: [], assessments: [{ issue: 12, action: 'closed' }] }, { env: DEV, apply: false }).split('\n');
+  assert.deepEqual(invite.slice(1, 3), [
+    '  #12 closed: the issue is closed; nobody is invited',
+    '0 to invite in 0 approved programs; 0 not approved yet, 0 not created, 0 unknown on LFX, 1 closed.',
+  ]);
 });

@@ -97,6 +97,12 @@ async function main(argv) {
   const projectsYaml = read(path.join(AUTOMATION_DIR, 'projects.yml'));
   const ledger = openRunManifest({ path: upload.uploadLedgerPath(AUTOMATION_DIR, env, identity) });
 
+  // Each issue's live state is read before anything goes to LFX, with or
+  // without --no-github (a read, not a write): a withdrawn proposal stays in
+  // the export but must never reach LFX.
+  const issueReader = createGhClient({ repo: env.repo, projectId: null, fields: null, exec: ghExec });
+  const issueState = (number) => issueReader.issueState({ number });
+
   // GitHub: the proposal repository, its board, and who gh runs as.
   let gh = null;
   let board = null;
@@ -116,7 +122,7 @@ async function main(argv) {
   // to this environment's API (lib/lfx-auth.js, lib/lfx-client.js).
   const getToken = createTokenSource({ env, expectedUser: opts.as, exec: (cmd) => runCommand(cmd[0], cmd.slice(1)) });
   const lfx = createLfxClient({ env, getToken, fetch });
-  const common = { exportData, env, only: opts.only, gh, lfx };
+  const common = { exportData, env, only: opts.only, gh, lfx, issueState };
 
   if (opts.command === 'create') {
     const artwork = await loadArtwork();
