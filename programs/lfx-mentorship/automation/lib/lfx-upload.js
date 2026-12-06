@@ -283,11 +283,19 @@ async function updateCard({ issue, url, target, gh, board, sleep }) {
   return { card, field: 'set' };
 }
 
-// Poll the issue until the bot's record shows `url`; false if it never does.
-async function waitForRecord({ issue, url, gh, sleep, waitTries, waitMs }) {
+// Whether a recorded URL names this program: one of the URL shapes this
+// repository accepts (lib/lfx-url.js), carrying the same program id. The
+// legacy /project/<id> and the new /programs/<id> name the same program.
+function namesProgram(recordedUrl, id, env) {
+  return isProgramUrl(programUrlPrefixes(env.repo), recordedUrl) && sameId(programIdFromUrl(recordedUrl), id);
+}
+
+// Poll the issue until the bot's record names this program; false if it never does.
+async function waitForRecord({ issue, id, env, gh, sleep, waitTries, waitMs }) {
   for (let i = 0; i < waitTries; i++) {
     await sleep(waitMs);
-    if (parseRecordedLfxUrl(await gh.listComments({ number: issue })) === url) return true;
+    const recorded = parseRecordedLfxUrl(await gh.listComments({ number: issue }));
+    if (recorded && namesProgram(recorded, id, env)) return true;
   }
   return false;
 }
@@ -304,13 +312,13 @@ async function recordProgram({ issue, id, env, gh, board, sleep, waitTries = 10,
     return { issue, id, recorded: 'no', note: `${env.repo} does not accept ${url} (PROGRAM_URL_PREFIXES in lib/lfx-url.js).` };
   }
   const existing = parseRecordedLfxUrl(await gh.listComments({ number: issue }));
-  if (existing && existing !== url) {
+  if (existing && !namesProgram(existing, id, env)) {
     return { issue, id, url, recorded: 'no', note: `#${issue} already records a different LFX URL (${existing}); not changing it.` };
   }
   let recorded = 'already';
   if (!existing) {
     await gh.postComment({ number: issue, body: `/lfx-url ${url}` });
-    if (!(await waitForRecord({ issue, url, gh, sleep, waitTries, waitMs }))) {
+    if (!(await waitForRecord({ issue, id, env, gh, sleep, waitTries, waitMs }))) {
       return { issue, id, url, recorded: 'posted, no bot record yet',
         note: `Check #${issue}: the /lfx-url workflow may have rejected the command or still be running.` };
     }

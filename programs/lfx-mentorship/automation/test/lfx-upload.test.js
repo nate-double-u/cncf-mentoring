@@ -998,3 +998,14 @@ test('an uppercase program id still matches its ledger lines (logo retry, invite
   const inv = await assessInvite(inviteInputs({ ledger, record: { ...record({ mentors: [mentor('ada')] }), lfx_url: `https://mentorship.linuxfoundation.org/programs/${HEX}` } }));
   assert.equal(inv.mentors[0].state, 'invited');
 });
+
+// Every URL recorded before October 2026 is on the legacy site. Same program id,
+// different address: that is the same program, not a conflict.
+test('recordProgram: a record under the legacy URL for the same program counts as recorded', async () => {
+  const legacy = `https://mentorship.lfx.linuxfoundation.org/project/${ID_A}`;
+  const gh = recordGh({ comments: [[{ user: BOT, body: `LFX URL recorded from @nate-double-u: ${legacy}` }]] });
+  const r = await recordProgram(recordInputs({ gh }));
+  assert.equal(r.recorded, 'already');
+  assert.equal(r.card, 'moved to Posted to LFX');
+  assert.equal(gh.calls.filter((c) => c[0] === 'postComment').length, 0);
+});
