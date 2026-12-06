@@ -106,9 +106,12 @@ function pickProgramStatus(resp) {
   return resp && typeof resp.status === 'string' ? resp.status.toLowerCase() : null;
 }
 
-// UNCONFIRMED: the status meaning "approved by LFX".
+// Program statuses: pending, published, rejected, archived, hidden. An approved
+// program is "published"; there is no "approved". Mentors can only be added to
+// a published program. Confirmed by the mentorship API source and its
+// maintainer's review of PR 260.
 function isApproved(status) {
-  return status === 'approved';
+  return status === 'published';
 }
 
 // UNCONFIRMED: members as { data: [{ lfid }] } (list endpoints observed on dev use { data, meta }).

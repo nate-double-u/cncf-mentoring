@@ -99,12 +99,17 @@ test('pickProgramId: reads "id" only when it is a program id', () => {
   assert.equal(routes.pickProgramId({}), null);
 });
 
-test('pickProgramStatus / isApproved: status is lowercased; only "approved" counts as approved', () => {
+// LFX program statuses are pending, published, rejected, archived and hidden;
+// an approved program is "published" (there is no "approved"). Confirmed in the
+// mentorship API source and by its maintainer's review of PR 260.
+// LOCKED: regression for invite never running (it waited for an "approved" status LFX does not have; PR 260 review, 2026-12-05).
+test('pickProgramStatus / isApproved: status is lowercased; only "published" counts as approved', () => {
   assert.equal(routes.pickProgramStatus({ status: 'Pending' }), 'pending');
   assert.equal(routes.pickProgramStatus({}), null);
-  assert.equal(routes.isApproved('approved'), true);
-  assert.equal(routes.isApproved('pending'), false);
-  assert.equal(routes.isApproved(null), false);
+  assert.equal(routes.isApproved('published'), true);
+  for (const status of ['approved', 'pending', 'rejected', 'archived', 'hidden', null]) {
+    assert.equal(routes.isApproved(status), false, String(status));
+  }
 });
 
 // List endpoints observed on LFX dev return { data: [...], meta }.

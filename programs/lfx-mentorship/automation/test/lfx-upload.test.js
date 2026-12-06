@@ -609,7 +609,7 @@ test('recordProgram: a card with no status is left alone and says so', async () 
 // ── assessInvite: what `invite` would do for one program (reads only) ──
 const mentor = (lfid, name = lfid) => ({ name, github_handle: lfid, email: `${lfid}@example.org`, lfid, role: 'Co-mentor' });
 
-function inviteLfx({ program = { status: 'approved', raw: {} }, roster = [] } = {}) {
+function inviteLfx({ program = { status: 'published', raw: {} }, roster = [] } = {}) {
   const calls = [];
   return {
     calls,
@@ -869,9 +869,9 @@ test('assessSync: the target column follows LFX status and the mentors', async (
   }));
   const pending = await sync({ program: { status: 'pending', raw: {} }, mentors: [mentor('ada')] });
   assert.deepEqual(pending, { issue: 12, action: 'not-approved', id: ID_A, status: 'pending', recordedUrl: '', target: 'Posted to LFX' });
-  const partly = await sync({ program: { status: 'approved', raw: {} }, roster: ['ada'], mentors: [mentor('ada'), mentor('bob')] });
+  const partly = await sync({ program: { status: 'published', raw: {} }, roster: ['ada'], mentors: [mentor('ada'), mentor('bob')] });
   assert.equal(partly.target, 'LFX Approved');
-  const all = await sync({ program: { status: 'approved', raw: {} }, roster: ['ada', 'bob'], mentors: [mentor('ada'), mentor('bob')], comments: [botRecord(ID_A)] });
+  const all = await sync({ program: { status: 'published', raw: {} }, roster: ['ada', 'bob'], mentors: [mentor('ada'), mentor('bob')], comments: [botRecord(ID_A)] });
   assert.equal(all.target, 'Mentors added');
   assert.equal(all.recordedUrl, URL_A);
   const none = await sync({ program: null, mentors: [] });
