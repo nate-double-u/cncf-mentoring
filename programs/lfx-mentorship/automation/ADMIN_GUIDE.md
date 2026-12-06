@@ -341,6 +341,10 @@ node bin/lfx-upload.js create ../2027/01-Mar-May/lfx-export.json --env prod --as
   issue in the export must belong to the environment's repository.
   **Production writes are off** until they are switched on in
   `lib/lfx-routes.js`; until then `--env prod --apply` is refused.
+- **Run one program first.** Before every full `--apply` run, run the same
+  command with `--only <one issue>` and check that program on LFX. The LFX
+  routes carry no stability guarantee, so a single program shows a breaking
+  change before it touches the whole term.
 - **`--only 12,13`** limits a run to those issues. **`--no-github`** does the
   LFX side only. **`--allow-lfid a,b`** limits who `invite` may invite; it is
   required outside production, so dev never invites real mentors.

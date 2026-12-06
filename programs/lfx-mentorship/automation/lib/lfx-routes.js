@@ -6,6 +6,11 @@ const { UUID_PATTERN } = require('./lfx-url');
 // the environment table, API paths, and the response fields it reads. LFX APIs
 // carry no contract-stability guarantee, so when a route or a response shape
 // changes, the fix belongs here and nowhere else.
+//
+// The mentorship shapes below were checked against the mentorship API source
+// (linuxfoundation/lfx-mentorship) and confirmed by its maintainer in the
+// review of PR 260 (2026-12-05). Because the routes carry no stability
+// guarantee, run one program with --only before each bulk run.
 
 // ── Environments ────────────────────────────────────────────────────────────
 // Each environment is bound to exactly one GitHub repository, so a run can
@@ -67,13 +72,16 @@ const paths = {
   nameAvailability: (name) => `/mentorship/v1/programs/name-availability?name=${enc(name)}`,
   createProgram: () => '/mentorship/v1/programs',
   program: (id) => `/mentorship/v1/programs/${programId(id)}`,
+  // Takes the raw image bytes, PNG or JPEG, at most 2 MB.
   logoUpload: (id) => `/mentorship/v1/programs/${programId(id)}/logo-upload`,
   members: (id) => `/mentorship/v1/programs/${programId(id)}/members`,
   // The program-writer roster; the API caps a page at 50 rows.
   memberManagement: (id) => `/mentorship/v1/programs/${programId(id)}/member-management?limit=50`,
 };
 
-// Request body for a mentor invite (from the LFX platform dev's example).
+// Request body for a mentor invite. Creates the mentor as "invited" and emails
+// them; allowed only on a published program, by anyone with writer access to it
+// (the account that created it has that).
 function inviteBody(lfid) {
   return { lfid, member_type: 'mentor' };
 }
@@ -93,17 +101,17 @@ function pickProjectUids(resp) {
   }).filter(Boolean);
 }
 
-// UNCONFIRMED: { available: boolean }.
+// Name availability: { available: boolean }. Observed on LFX dev.
 function pickNameAvailable(resp) {
   return resp && typeof resp.available === 'boolean' ? resp.available : null;
 }
 
-// UNCONFIRMED: create returns { id, status: "pending" }.
+// Create answers 201 with the program, including its id and status "pending".
 function pickProgramId(resp) {
   return resp && PROGRAM_ID_RE.test(String(resp.id)) ? String(resp.id) : null;
 }
 
-// UNCONFIRMED: { status }.
+// A program read carries its status (see isApproved for the values).
 function pickProgramStatus(resp) {
   return resp && typeof resp.status === 'string' ? resp.status.toLowerCase() : null;
 }

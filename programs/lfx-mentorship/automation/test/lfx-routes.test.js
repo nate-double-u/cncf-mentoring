@@ -85,7 +85,7 @@ test('pickProjectUids: returns every match, and [] for none or an unexpected sha
   assert.deepEqual(routes.pickProjectUids({ resources: [{ id: 'committee:x' }] }), []);
 });
 
-// UNCONFIRMED shapes (from the LFX platform dev's examples), settled by the Stage A probe.
+// Response shapes confirmed by the mentorship API source and its maintainer.
 test('pickNameAvailable: reads a boolean "available", else null', () => {
   assert.equal(routes.pickNameAvailable({ available: true }), true);
   assert.equal(routes.pickNameAvailable({ available: false }), false);
