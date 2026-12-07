@@ -228,19 +228,19 @@ const closedIssues = (...closed) => async (number) => (closed.includes(number) ?
 
 function planInputs(overrides = {}) {
   const { record: _r, comments: _c, ...shared } = assessInputs();
-  return { ...shared, env: DEV, exportData: exportOf(record(), second()), only: null, gh: fakeGh(), issueState: allOpen, ...overrides };
+  return { ...shared, env: DEV, exportData: exportOf(record(), second()), only: null, reader: fakeGh(), issueState: allOpen, ...overrides };
 }
 
 test('planCreate: assesses every program, reading each issue\'s comments', async () => {
   const gh = fakeGh({ 13: [botRecord(ID_A)] });
-  const plan = await planCreate(planInputs({ gh }));
+  const plan = await planCreate(planInputs({ reader: gh }));
   assert.deepEqual(plan.problems, []);
   assert.deepEqual(plan.assessments.map((a) => [a.issue, a.action]), [[12, 'create'], [13, 'exists']]);
   assert.deepEqual(gh.calls, [['listComments', 12], ['listComments', 13]]);
 });
 
 test('planCreate: without GitHub, no comments are read', async () => {
-  const plan = await planCreate(planInputs({ gh: null }));
+  const plan = await planCreate(planInputs({ reader: null }));
   assert.deepEqual(plan.assessments.map((a) => a.action), ['create', 'create']);
 });
 
@@ -257,7 +257,7 @@ test('planCreate: an export from another repository aborts before any call', asy
   const lfx = fakeLfx();
   const gh = fakeGh();
   const foreign = record({ issue_url: 'https://github.com/cncf/mentoring/issues/12' });
-  const plan = await planCreate(planInputs({ exportData: exportOf(foreign), lfx, gh }));
+  const plan = await planCreate(planInputs({ exportData: exportOf(foreign), lfx, reader: gh }));
   assert.equal(plan.assessments.length, 0);
   assert.match(plan.problems[0], /another repository \(#12\)/);
   assert.deepEqual([lfx.calls, gh.calls], [[], []]);
@@ -726,7 +726,7 @@ function invitePlanInputs(overrides = {}) {
   const recorded = (r) => ({ ...r, lfx_url: `https://mentorship.linuxfoundation.org/programs/${ID_A}` });
   return {
     exportData: exportOf(recorded(record({ mentors: [mentor('nate-double-u')] })), second()),
-    env: DEV, only: null, gh: null, ledger: [], allowLfid: ['Nate-Double-U'], lfx: inviteLfx(), issueState: allOpen, ...overrides,
+    env: DEV, only: null, reader: null, ledger: [], allowLfid: ['Nate-Double-U'], lfx: inviteLfx(), issueState: allOpen, ...overrides,
   };
 }
 
@@ -928,7 +928,7 @@ test('assessSync: the target column follows LFX status and the mentors', async (
 
 test('planSync: assesses every program, reading comments; no allow-list needed', async () => {
   const gh = fakeGh({ 12: [botRecord(ID_A)] });
-  const plan = await planSync({ ...invitePlanInputs({ gh }), allowLfid: undefined });
+  const plan = await planSync({ ...invitePlanInputs({ reader: gh }), allowLfid: undefined });
   assert.deepEqual(plan.problems, []);
   assert.deepEqual(plan.assessments.map((a) => [a.issue, a.action, a.target ?? null]), [[12, 'invite', 'LFX Approved'], [13, 'not-created', null]]);
   assert.deepEqual(gh.calls, [['listComments', 12], ['listComments', 13]]);
@@ -1112,7 +1112,7 @@ test('renderCreatePlan: an unresolved create is listed with its problem and coun
 test('planCreate and planInvite: a closed issue is skipped before any LFX call or comment read', async () => {
   const lfx = fakeLfx();
   const gh = fakeGh();
-  const create = await planCreate(planInputs({ issueState: closedIssues(12), lfx, gh }));
+  const create = await planCreate(planInputs({ issueState: closedIssues(12), lfx, reader: gh }));
   assert.deepEqual(create.assessments.map((a) => [a.issue, a.action]), [[12, 'closed'], [13, 'create']]);
   assert.deepEqual(gh.calls, [['listComments', 13]]);
   assert.equal(lfx.calls.filter((c) => c[0] === 'projectUids').length, 1);
@@ -1220,7 +1220,7 @@ test('assessInvite: a mentor already on the roster by email (an email-only invit
 test('planSync: a closed issue is skipped before any read, and the reader is required', async () => {
   const lfx = inviteLfx();
   const gh = fakeGh();
-  const plan = await planSync(invitePlanInputs({ issueState: closedIssues(12), lfx, gh }));
+  const plan = await planSync(invitePlanInputs({ issueState: closedIssues(12), lfx, reader: gh }));
   assert.deepEqual(plan.assessments.map((a) => [a.issue, a.action, a.target ?? null]), [[12, 'closed', null], [13, 'not-created', null]]);
   assert.deepEqual(gh.calls, [['listComments', 13]]);
   assert.deepEqual(lfx.calls, []);

@@ -163,7 +163,7 @@ function requireIssueState(issueState) {
 
 // Assess every selected program for `create`. Reads only. A non-empty
 // problems list means the run must not go ahead at all.
-async function planCreate({ exportData, env, only, gh, issueState, ...deps }) {
+async function planCreate({ exportData, env, only, reader, issueState, ...deps }) {
   requireIssueState(issueState);
   const { programs, problems } = selectRun(exportData, env, only);
   if (problems.length) return { problems, assessments: [] };
@@ -173,7 +173,7 @@ async function planCreate({ exportData, env, only, gh, issueState, ...deps }) {
       assessments.push({ issue: record.issue_number, action: 'closed', problems: [] });
       continue;
     }
-    const comments = gh ? await gh.listComments({ number: record.issue_number }) : null;
+    const comments = reader ? await reader.listComments({ number: record.issue_number }) : null;
     assessments.push(await assessCreate({ ...deps, record, comments }));
   }
   return { problems: [], assessments };
@@ -472,7 +472,7 @@ function mentorState({ lfid, email, id, roster, ledger, allowLfid }) {
 
 // Assess every selected program for `invite`. Reads only. A non-empty
 // problems list means the run must not go ahead at all.
-async function planInvite({ exportData, env, only, gh, ledger, allowLfid, lfx, issueState }) {
+async function planInvite({ exportData, env, only, reader, ledger, allowLfid, lfx, issueState }) {
   requireIssueState(issueState);
   const { programs, problems } = selectRun(exportData, env, only);
   if (problems.length) return { problems, assessments: [] };
@@ -486,7 +486,7 @@ async function planInvite({ exportData, env, only, gh, ledger, allowLfid, lfx, i
       assessments.push({ issue: record.issue_number, action: 'closed' });
       continue;
     }
-    const comments = gh ? await gh.listComments({ number: record.issue_number }) : null;
+    const comments = reader ? await reader.listComments({ number: record.issue_number }) : null;
     assessments.push(await assessInvite({ record, comments, ledger, allowLfid: allow, lfx }));
   }
   return { problems: wrongEnvironmentProblems(assessments, env), assessments };
@@ -628,7 +628,7 @@ async function assessSync({ record, comments, ledger, lfx }) {
 }
 
 // Assess every selected program for `sync`. Reads only.
-async function planSync({ exportData, env, only, gh, ledger, lfx, issueState }) {
+async function planSync({ exportData, env, only, reader, ledger, lfx, issueState }) {
   requireIssueState(issueState);
   const { programs, problems } = selectRun(exportData, env, only);
   if (problems.length) return { problems, assessments: [] };
@@ -639,7 +639,7 @@ async function planSync({ exportData, env, only, gh, ledger, lfx, issueState }) 
       assessments.push({ issue: record.issue_number, action: 'closed' });
       continue;
     }
-    const comments = gh ? await gh.listComments({ number: record.issue_number }) : null;
+    const comments = reader ? await reader.listComments({ number: record.issue_number }) : null;
     assessments.push(await assessSync({ record, comments, ledger, lfx }));
   }
   return { problems: wrongEnvironmentProblems(assessments, env), assessments };
