@@ -59,6 +59,15 @@ function createLfxClient({ env, getToken, fetch: fetchImpl }) {
     try { return JSON.parse(text); } catch { return text; }
   }
 
+  // Run fn; return null instead of throwing when LFX answers a 4xx other than
+  // 401/403 (the data can't be read). Auth and server errors still throw.
+  async function orNullOnClientError(fn) {
+    try { return await fn(); } catch (e) {
+      if (e instanceof LfxHttpError && e.status >= 400 && e.status < 500 && e.status !== 401 && e.status !== 403) return null;
+      throw e;
+    }
+  }
+
   // Run fn; return null instead of throwing when LFX answers 404.
   async function orNullOn404(fn) {
     try { return await fn(); } catch (e) {
@@ -104,12 +113,7 @@ function createLfxClient({ env, getToken, fetch: fetchImpl }) {
     // program-writer roster, or null when it can't be read. Auth and server
     // errors still throw: they stop the run.
     async roster(id) {
-      try {
-        return routes.pickRoster(await request('GET', routes.paths.memberManagement(id)));
-      } catch (e) {
-        if (e instanceof LfxHttpError && e.status >= 400 && e.status < 500 && e.status !== 401 && e.status !== 403) return null;
-        throw e;
-      }
+      return orNullOnClientError(async () => routes.pickRoster(await request('GET', routes.paths.memberManagement(id))));
     },
 
     async invite(id, lfid) {
