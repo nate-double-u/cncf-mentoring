@@ -193,3 +193,16 @@ test('issueState: reads whether an issue is open or closed', async () => {
   assert.equal(await client(exec).issueState({ number: 12 }), 'closed');
   assert.deepEqual(exec.calls[0], ['api', 'repos/o/r/issues/12', '--jq', '.state']);
 });
+
+test('activeWorkflowRuns: counts a workflow\'s queued and in-progress runs', async () => {
+  const exec = fakeExec(['1\n', '2\n']);
+  assert.equal(await client(exec).activeWorkflowRuns({ workflow: 'lfx-proposal-approvals.yml' }), 3);
+  assert.deepEqual(exec.calls, [
+    ['api', 'repos/o/r/actions/workflows/lfx-proposal-approvals.yml/runs?status=queued&per_page=1', '--jq', '.total_count'],
+    ['api', 'repos/o/r/actions/workflows/lfx-proposal-approvals.yml/runs?status=in_progress&per_page=1', '--jq', '.total_count'],
+  ]);
+});
+
+test('activeWorkflowRuns: a count that cannot be read is an error, never "idle"', async () => {
+  await assert.rejects(client(fakeExec(['\n'])).activeWorkflowRuns({ workflow: 'w.yml' }), /could not read how many w\.yml runs are queued/);
+});

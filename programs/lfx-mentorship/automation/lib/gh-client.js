@@ -87,6 +87,21 @@ function createGhClient({ repo, projectId, fields, exec }) {
       return subs.map((s) => s.id);
     },
 
+    // How many runs of a workflow are queued or in progress (read-only). The LFX
+    // uploader waits for none before posting the next /lfx-url.
+    async activeWorkflowRuns({ workflow }) {
+      let total = 0;
+      for (const status of ['queued', 'in_progress']) {
+        const out = await exec(['api', `repos/${repo}/actions/workflows/${workflow}/runs?status=${status}&per_page=1`, '--jq', '.total_count']);
+        const text = String(out).trim();
+        const n = Number(text);
+        // An unreadable count must never read as "idle".
+        if (text === '' || !Number.isInteger(n) || n < 0) throw new Error(`gh: could not read how many ${workflow} runs are ${status.replace('_', ' ')}.`);
+        total += n;
+      }
+      return total;
+    },
+
     // 'open' or 'closed', read live (the LFX uploader checks it before writing to LFX).
     async issueState({ number }) {
       return (await exec(['api', `repos/${repo}/issues/${number}`, '--jq', '.state'])).trim();
