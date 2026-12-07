@@ -715,7 +715,7 @@ test('assessInvite: --allow-lfid limits who is invited; an unreadable roster mea
     allowLfid: ['nate-double-u'], lfx: inviteLfx({ roster: null }) }));
   assert.deepEqual(a.mentors.map((m) => [m.lfid, m.state]), [
     ['nate-double-u', 'roster unreadable'],
-    ['ada', 'not on --allow-lfid'],
+    ['ada', 'roster unreadable'],
     ['bad lfid', 'invalid lfid'],
   ]);
   assert.equal(a.rosterUnreadable, true);
@@ -1194,4 +1194,17 @@ test('renderInvitePlan: shows the LFX spelling an invite will use when it differ
   const lines = renderInvitePlan(plan, { env: DEV, apply: false }).split('\n');
   assert.equal(lines[2], '               invite    janedoe  Jane <jane@example.org>  (sent as JaneDoe)');
   assert.equal(lines[3], '               invite    sam      Sam <sam@example.org>');
+});
+
+// --allow-lfid chooses whom to invite now; it must not hide a mentor who is
+// already on the program or already invited, or the card could never reach
+// Mentors added once the allowed mentor is invited.
+test('assessInvite: the allow-list applies only to mentors who still need an invite', async () => {
+  const mentors = [mentor('ada'), mentor('bob'), mentor('carol'), mentor('dan')];
+  const ledger = [{ type: 'invite-intent', issue: 12, id: ID_A, lfid: 'carol' }, { type: 'invited', issue: 12, id: ID_A, lfid: 'carol' }];
+  const a = await assessInvite(inviteInputs({ record: { ...record({ mentors }), lfx_url: `https://mentorship.linuxfoundation.org/programs/${ID_A}` },
+    ledger, allowLfid: ['ada'], lfx: inviteLfx({ roster: { bob: 'approved' } }) }));
+  assert.deepEqual(a.mentors.map((x) => [x.lfid, x.state]), [
+    ['ada', 'invite'], ['bob', 'member'], ['carol', 'invited'], ['dan', 'not on --allow-lfid'],
+  ]);
 });

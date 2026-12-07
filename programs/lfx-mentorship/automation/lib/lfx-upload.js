@@ -449,7 +449,6 @@ const ROSTER_STATES = {
 
 function mentorState({ lfid, id, roster, ledger, allowLfid }) {
   if (!lfid || !lfidRe.test(lfid)) return 'invalid lfid';
-  if (allowLfid && !allowLfid.includes(lfid)) return 'not on --allow-lfid';
   // Without the roster, nobody can be shown not to be on the program already.
   if (roster === null) return 'roster unreadable';
   if (Object.hasOwn(roster, lfid)) {
@@ -462,7 +461,10 @@ function mentorState({ lfid, id, roster, ledger, allowLfid }) {
   // means an invite may have been sent.
   const intents = lines.filter((r) => r.type === 'invite-intent').length;
   const rejected = lines.filter((r) => r.type === 'invite-rejected').length;
-  return intents > rejected ? 'unclear' : 'invite';
+  if (intents > rejected) return 'unclear';
+  // Only now, for a mentor who still needs an invite, does the allow-list apply.
+  if (allowLfid && !allowLfid.includes(lfid)) return 'not on --allow-lfid';
+  return 'invite';
 }
 
 // Assess every selected program for `invite`. Reads only. A non-empty
