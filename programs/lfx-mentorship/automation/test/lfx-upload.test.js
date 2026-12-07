@@ -1208,3 +1208,9 @@ test('assessInvite: the allow-list applies only to mentors who still need an inv
     ['ada', 'invite'], ['bob', 'member'], ['carol', 'invited'], ['dan', 'not on --allow-lfid'],
   ]);
 });
+
+test('assessInvite: a mentor already on the roster by email (an email-only invite) is not invited again', async () => {
+  const roster = { 'email:ada@example.org': 'invited' };
+  const a = await assessInvite(inviteInputs({ lfx: inviteLfx({ roster }) }));
+  assert.equal(a.mentors[0].state, 'invited');
+});

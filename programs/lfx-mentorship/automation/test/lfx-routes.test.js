@@ -209,3 +209,16 @@ test('pickRoster: null unless meta.total is present and equals the rows returned
   assert.deepEqual(routes.pickRoster({ data: rows, meta: { total: 1 } }), { a: 'approved' });
   assert.deepEqual(routes.pickRoster({ data: [], meta: { total: 0 } }), {});
 });
+
+// Email-only invitations (no LF account yet) have no username on the roster.
+// Every row's email is kept too, as an "email:" key, so such a mentor is found
+// by the email in the export and not invited again under a username.
+test('pickRoster: rows are also keyed by email, including email-only invitations', () => {
+  const resp = { data: [
+    { username: 'JDoe', email: 'Jane@Example.org', status: 'approved' },
+    { username: null, email: 'pending@example.org', status: 'invited', pending_account: true },
+  ], meta: { total: 2 } };
+  assert.deepEqual(routes.pickRoster(resp), {
+    jdoe: 'approved', 'email:jane@example.org': 'approved', 'email:pending@example.org': 'invited',
+  });
+});

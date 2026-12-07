@@ -152,9 +152,13 @@ function pickRoster(resp) {
   if (typeof total !== 'number' || total !== resp.data.length) return null;
   const roster = {};
   for (const row of resp.data) {
-    if (!row || !row.username) continue;
+    if (!row || (!row.username && !row.email)) continue;
     if (typeof row.status !== 'string') return null;
-    roster[String(row.username).toLowerCase()] = row.status.toLowerCase();
+    const status = row.status.toLowerCase();
+    if (row.username) roster[String(row.username).toLowerCase()] = status;
+    // Email-only invitations (no LF account yet) have no username; every row
+    // is also keyed by email so such a mentor is not invited again.
+    if (row.email) roster[`email:${String(row.email).trim().toLowerCase()}`] = status;
   }
   return roster;
 }

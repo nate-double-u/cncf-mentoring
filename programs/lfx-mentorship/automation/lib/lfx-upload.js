@@ -407,7 +407,8 @@ async function assessInvite({ record, comments, ledger, allowLfid, lfx }) {
   for (const m of record.mentors || []) {
     const typed = String(m.lfid || '').trim();
     const lfid = typed.toLowerCase();
-    const mentor = { name: m.name, email: m.email, lfid, state: mentorState({ lfid, id, roster, ledger, allowLfid }) };
+    const email = String(m.email || '').trim().toLowerCase();
+    const mentor = { name: m.name, email: m.email, lfid, state: mentorState({ lfid, email, id, roster, ledger, allowLfid }) };
     if (mentor.state === 'invite') Object.assign(mentor, await inviteSpelling({ lfx, id, typed, lfid }));
     mentors.push(mentor);
   }
@@ -447,12 +448,14 @@ const ROSTER_STATES = {
   pending: 'asked to join',
 };
 
-function mentorState({ lfid, id, roster, ledger, allowLfid }) {
+function mentorState({ lfid, email, id, roster, ledger, allowLfid }) {
   if (!lfid || !lfidRe.test(lfid)) return 'invalid lfid';
   // Without the roster, nobody can be shown not to be on the program already.
   if (roster === null) return 'roster unreadable';
-  if (Object.hasOwn(roster, lfid)) {
-    const status = roster[lfid];
+  // On the roster by LF username, or by email (an email-only invitation).
+  const rosterKey = [lfid, email && `email:${email}`].find((k) => k && Object.hasOwn(roster, k));
+  if (rosterKey) {
+    const status = roster[rosterKey];
     return Object.hasOwn(ROSTER_STATES, status) ? ROSTER_STATES[status] : `unknown roster status: ${status}`;
   }
   const lines = (ledger || []).filter((r) => sameId(r.id, id) && r.lfid === lfid);
