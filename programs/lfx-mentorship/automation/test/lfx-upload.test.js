@@ -631,12 +631,15 @@ test('recordProgram: a card with no status is left alone and says so', async () 
 // ── assessInvite: what `invite` would do for one program (reads only) ──
 const mentor = (lfid, name = lfid) => ({ name, github_handle: lfid, email: `${lfid}@example.org`, lfid, role: 'Co-mentor' });
 
-function inviteLfx({ program = { status: 'published', raw: {} }, roster = {} } = {}) {
+// By default the candidate search finds the username exactly as searched, as
+// LFX does when the spelling matches what it stores.
+function inviteLfx({ program = { status: 'published', raw: {} }, roster = {}, candidates = (q) => [q] } = {}) {
   const calls = [];
   return {
     calls,
     async getProgram(id) { calls.push(['getProgram', id]); return program; },
     async roster(id) { calls.push(['roster', id]); return roster; },
+    async mentorCandidates(id, query) { calls.push(['mentorCandidates', id, query]); return candidates(query); },
   };
 }
 
@@ -681,8 +684,8 @@ test('assessInvite: each mentor of an approved program gets a state', async () =
     ['not valid', 'invalid lfid'],
     ['', 'invalid lfid'],
   ]);
-  assert.deepEqual(a.mentors[0], { name: ' Ada ', email: ' Ada @example.org', lfid: 'ada', state: 'invite' });
-  assert.deepEqual(lfx.calls, [['getProgram', ID_A], ['roster', ID_A]]);
+  assert.deepEqual(a.mentors[0], { name: ' Ada ', email: ' Ada @example.org', lfid: 'ada', state: 'invite', inviteLfid: 'Ada' });
+  assert.deepEqual(lfx.calls, [['getProgram', ID_A], ['roster', ID_A], ['mentorCandidates', ID_A, 'Ada']]);
 });
 
 // The roster's status decides each mentor: re-inviting someone whose invite
@@ -799,7 +802,7 @@ function invitingLfx(events, errors = {}) {
 }
 
 const approved = (mentors, overrides = {}) => ({ issue: 12, action: 'invite', id: ID_A, mentors, ...overrides });
-const m = (lfid, state = 'invite') => ({ name: lfid, email: `${lfid}@example.org`, lfid, state });
+const m = (lfid, state = 'invite') => ({ name: lfid, email: `${lfid}@example.org`, lfid, state, ...(state === 'invite' ? { inviteLfid: lfid } : {}) });
 
 function inviteRunDeps(events, { errors = {}, status = 'Posted to LFX', ...overrides } = {}) {
   const gh = recordGh({ status });
@@ -859,7 +862,8 @@ test('runInvite: auth, server and network errors stop the run, leaving the inten
 });
 
 test('runInvite: a mentor who is not on the program or invited holds the card at LFX Approved', async () => {
-  for (const state of ['invalid lfid', 'unclear', 'roster unreadable', 'declined', 'withdrawn', 'asked to join', 'unknown roster status: x']) {
+  for (const state of ['invalid lfid', 'unclear', 'roster unreadable', 'declined', 'withdrawn', 'asked to join', 'unknown roster status: x',
+    'not found on LFX', 'ambiguous LF username', 'LF username lookup failed']) {
     const events = [];
     const { deps } = inviteRunDeps(events);
     const result = await runInvite({ problems: [], assessments: [approved([m('ada'), m('dan', state)])] }, deps);
@@ -1154,4 +1158,40 @@ test('accountProblems: another account, an unrecognized answer, or a failed /me 
     ['LFX dev gave an unrecognized answer to GET /me (see lib/lfx-routes.js); the account could not be confirmed. Nothing was done.']);
   assert.deepEqual(await accountProblems({ lfx: meLfx(httpError(401)), as: 'ndoubleudevaccount', env: DEV }),
     ['LFX dev could not confirm the account (POST /members -> HTTP 401: nope). Nothing was done.']);
+});
+
+// The members endpoint matches an LF username case-sensitively (lfx-mentorship#499),
+// so the invite carries the spelling LFX stores, found with the mentor-candidates
+// search. Comparisons (roster, ledger, allow-list) keep the lowercased key.
+test('assessInvite: a mentor is invited with the LF username spelled as LFX stores it', async () => {
+  const lfx = inviteLfx({ candidates: () => ['JaneDoe', 'janedoe2'] });
+  const a = await assessInvite(inviteInputs({ record: { ...record({ mentors: [mentor('JANEDOE')] }), lfx_url: `https://mentorship.linuxfoundation.org/programs/${ID_A}` }, lfx }));
+  assert.deepEqual(a.mentors.map((x) => [x.lfid, x.state, x.inviteLfid]), [['janedoe', 'invite', 'JaneDoe']]);
+  assert.deepEqual(lfx.calls.at(-1), ['mentorCandidates', ID_A, 'JANEDOE']);
+});
+
+test('assessInvite: no match, two spellings, or an unreadable search is never sent', async () => {
+  const state = async (candidates) => (await assessInvite(inviteInputs({ lfx: inviteLfx({ candidates }) }))).mentors[0];
+  assert.deepEqual(await state(() => ['someone']), { name: 'ada', email: 'ada@example.org', lfid: 'ada', state: 'not found on LFX' });
+  assert.equal((await state(() => ['Ada', 'ADA'])).state, 'ambiguous LF username');
+  assert.equal((await state(() => null)).state, 'LF username lookup failed');
+});
+
+// LOCKED: regression for inviting the wrong LF user (a lowercased username sent to a case-sensitive API; lfx-mentorship#499, PR 260 review, 2026-12-08).
+test('runInvite: sends the LFX spelling; the ledger keeps the lowercased key', async () => {
+  const events = [];
+  const { deps, ledger } = inviteRunDeps(events);
+  await runInvite({ problems: [], assessments: [approved([{ ...m('janedoe'), inviteLfid: 'JaneDoe' }])] }, deps);
+  assert.deepEqual(events.filter((e) => e[0] === 'invite'), [['invite', ID_A, 'JaneDoe']]);
+  assert.deepEqual(ledger.lines.map((r) => [r.type, r.lfid]), [['invite-intent', 'janedoe'], ['invited', 'janedoe']]);
+});
+
+test('renderInvitePlan: shows the LFX spelling an invite will use when it differs', () => {
+  const plan = { problems: [], assessments: [{ issue: 12, action: 'invite', id: ID_A, mentors: [
+    { name: 'Jane', email: 'jane@example.org', lfid: 'janedoe', state: 'invite', inviteLfid: 'JaneDoe' },
+    { name: 'Sam', email: 'sam@example.org', lfid: 'sam', state: 'invite', inviteLfid: 'sam' },
+  ] }] };
+  const lines = renderInvitePlan(plan, { env: DEV, apply: false }).split('\n');
+  assert.equal(lines[2], '               invite    janedoe  Jane <jane@example.org>  (sent as JaneDoe)');
+  assert.equal(lines[3], '               invite    sam      Sam <sam@example.org>');
 });

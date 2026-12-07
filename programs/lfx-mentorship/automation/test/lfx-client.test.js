@@ -203,3 +203,12 @@ test('me: reads the caller', async () => {
   assert.deepEqual(await lfx.me(), { lfid: 'devuser' });
   assert.equal(calls[0].url, 'https://api.example.test/mentorship/v1/me');
 });
+
+test('mentorCandidates: searches by LF username; null when unreadable; auth or server errors still throw', async () => {
+  const ok = client({ responses: [{ status: 200, body: { data: [{ lfid: 'JaneDoe', name: 'Jane' }] } }] });
+  assert.deepEqual(await ok.lfx.mentorCandidates(ID, 'janedoe'), ['JaneDoe']);
+  assert.equal(ok.calls[0].url, `https://api.example.test/mentorship/v1/programs/${ID}/mentor-candidates?search=janedoe`);
+  assert.equal(await client({ responses: [{ status: 400, body: '' }] }).lfx.mentorCandidates(ID, 'x'), null);
+  await assert.rejects(client({ responses: [{ status: 403, body: '' }] }).lfx.mentorCandidates(ID, 'x'), /HTTP 403/);
+  await assert.rejects(client({ responses: [{ status: 502, body: '' }] }).lfx.mentorCandidates(ID, 'x'), /HTTP 502/);
+});

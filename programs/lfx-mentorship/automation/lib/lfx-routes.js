@@ -77,6 +77,8 @@ const paths = {
   members: (id) => `/mentorship/v1/programs/${programId(id)}/members`,
   // The program-writer roster; the API caps a page at 50 rows.
   memberManagement: (id) => `/mentorship/v1/programs/${programId(id)}/member-management?limit=50`,
+  // People a program writer can invite, LF usernames spelled as LFX stores them.
+  mentorCandidates: (id, query) => `/mentorship/v1/programs/${programId(id)}/mentor-candidates?search=${enc(query)}`,
 };
 
 // Request body for a mentor invite. Creates the mentor as "invited" and emails
@@ -99,6 +101,14 @@ function pickProjectUids(resp) {
     const id = String((r && r.id) || '');
     return id.startsWith('project:') ? id.slice('project:'.length) : null;
   }).filter(Boolean);
+}
+
+// The mentor-candidates search: { data: [{ lfid, name, avatar_url }] } (up to
+// 10). The LF usernames exactly as LFX spells them, or null for an
+// unrecognized shape.
+function pickCandidateLfids(resp) {
+  if (!resp || !Array.isArray(resp.data)) return null;
+  return resp.data.map((c) => (c && typeof c.lfid === 'string' ? c.lfid.trim() : '')).filter(Boolean);
 }
 
 // GET /me: the caller's mentorship profile, { id, email, lfid, ... } (observed on
@@ -172,6 +182,7 @@ module.exports = {
   inviteBody,
   pickProjectUids,
   pickMeLfid,
+  pickCandidateLfids,
   pickNameAvailable,
   pickProgramId,
   pickProgramStatus,

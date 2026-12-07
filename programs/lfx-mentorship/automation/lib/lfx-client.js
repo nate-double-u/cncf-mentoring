@@ -116,6 +116,12 @@ function createLfxClient({ env, getToken, fetch: fetchImpl }) {
       return orNullOnClientError(async () => routes.pickRoster(await request('GET', routes.paths.memberManagement(id))));
     },
 
+    // LF usernames LFX would match for this search, spelled as LFX stores them,
+    // or null when the search can't be read. Auth and server errors still throw.
+    async mentorCandidates(id, query) {
+      return orNullOnClientError(async () => routes.pickCandidateLfids(await request('GET', routes.paths.mentorCandidates(id, query))));
+    },
+
     async invite(id, lfid) {
       await request('POST', routes.paths.members(id), { json: routes.inviteBody(lfid) });
     },

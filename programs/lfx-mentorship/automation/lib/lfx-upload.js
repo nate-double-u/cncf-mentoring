@@ -403,10 +403,14 @@ async function assessInvite({ record, comments, ledger, allowLfid, lfx }) {
   if (!program) return { issue, action: 'unknown-on-lfx', id };
   if (!isApproved(program.status)) return { issue, action: 'not-approved', id, status: program.status };
   const roster = await lfx.roster(id);
-  const mentors = (record.mentors || []).map((m) => {
-    const lfid = String(m.lfid || '').trim().toLowerCase();
-    return { name: m.name, email: m.email, lfid, state: mentorState({ lfid, id, roster, ledger, allowLfid }) };
-  });
+  const mentors = [];
+  for (const m of record.mentors || []) {
+    const typed = String(m.lfid || '').trim();
+    const lfid = typed.toLowerCase();
+    const mentor = { name: m.name, email: m.email, lfid, state: mentorState({ lfid, id, roster, ledger, allowLfid }) };
+    if (mentor.state === 'invite') Object.assign(mentor, await inviteSpelling({ lfx, id, typed, lfid }));
+    mentors.push(mentor);
+  }
   const assessment = { issue, action: 'invite', id, mentors };
   if (roster === null) assessment.rosterUnreadable = true;
   return assessment;
@@ -416,6 +420,21 @@ async function assessInvite({ record, comments, ledger, allowLfid, lfx }) {
 // "invited" line is never retried: the invitation may have gone out, and a
 // retry would email the mentor twice.
 // allowLfid (lowercased) limits invites to those usernames; null allows all.
+// The LF username to send in the invite, spelled as LFX stores it. The members
+// endpoint matches it case-sensitively (lfx-mentorship#499: a wrong case is
+// refused, or can create a second user and invite that), so until that is fixed
+// the mentor is looked up first, as LFX Self Serve does, with the
+// mentor-candidates search (which matches regardless of case). Returns
+// { inviteLfid } or a { state } that keeps the mentor from being invited.
+async function inviteSpelling({ lfx, id, typed, lfid }) {
+  const found = await lfx.mentorCandidates(id, typed);
+  if (found === null) return { state: 'LF username lookup failed' };
+  const spellings = [...new Set(found.filter((c) => c.toLowerCase() === lfid))];
+  if (spellings.length === 0) return { state: 'not found on LFX' };
+  if (spellings.length > 1) return { state: 'ambiguous LF username' };
+  return { inviteLfid: spellings[0] };
+}
+
 // A mentor's status on the LFX roster, as a mentor state. Only a mentor absent
 // from the roster can be invited: inviting one whose invite is open, declined
 // or withdrawn makes LFX send the invitation email again.
@@ -493,7 +512,8 @@ function renderInvitePlan(plan, { env, apply }) {
       const width = Math.max(...a.mentors.map((m) => m.lfid.length));
       for (const m of a.mentors) {
         if (m.state === 'invite') count.invites += 1;
-        const note = m.state === 'unclear' ? `  (an earlier run may have invited ${m.lfid}; check LFX, never retried here)` : '';
+        let note = m.state === 'unclear' ? `  (an earlier run may have invited ${m.lfid}; check LFX, never retried here)` : '';
+        if (m.inviteLfid && m.inviteLfid !== m.lfid) note = `  (sent as ${m.inviteLfid})`;
         lines.push(`${DETAIL}${m.state.padEnd(9)} ${m.lfid.padEnd(width)}  ${m.name} <${m.email}>${note}`);
       }
       if (a.rosterUnreadable) lines.push(`${DETAIL}roster unreadable: LFX membership could not be checked`);
@@ -549,7 +569,7 @@ async function runInvite(plan, { lfx, ledger, gh, board, sleep, now }) {
       const { lfid } = mentor;
       ledger.append({ type: 'invite-intent', issue, id, lfid, at: now() });
       try {
-        await lfx.invite(id, lfid);
+        await lfx.invite(id, mentor.inviteLfid);
       } catch (e) {
         if (!isApiRefusal(e)) return { stopped: { issue, lfid, error: e.message }, outcomes };
         ledger.append({ type: 'invite-rejected', issue, id, lfid, at: now() });

@@ -185,3 +185,14 @@ test('pickMeLfid: the caller\'s LF username, lowercased; null for an unrecognize
   assert.equal(routes.pickMeLfid({ username: 'x' }), null);
   assert.equal(routes.pickMeLfid(null), null);
 });
+
+// GET .../mentor-candidates?search=<q> (program writer, published program):
+// { data: [{ lfid, name, avatar_url }] }, up to 10, the LF username spelled as
+// LFX stores it. Used to send an invite with the exact spelling (the members
+// endpoint matches LF usernames case-sensitively: lfx-mentorship#499).
+test('mentor candidates: the search path and the LF usernames it returns', () => {
+  assert.equal(routes.paths.mentorCandidates(ID, 'Jane Doe'), `/mentorship/v1/programs/${ID}/mentor-candidates?search=Jane%20Doe`);
+  assert.deepEqual(routes.pickCandidateLfids({ data: [{ lfid: 'JaneDoe', name: 'Jane' }, { lfid: '' }, { name: 'x' }, { lfid: 'jdoe2' }] }), ['JaneDoe', 'jdoe2']);
+  assert.equal(routes.pickCandidateLfids({}), null);
+  assert.equal(routes.pickCandidateLfids(null), null);
+});
