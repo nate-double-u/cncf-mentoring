@@ -122,7 +122,9 @@ async function main(argv) {
   // to this environment's API (lib/lfx-auth.js, lib/lfx-client.js).
   const getToken = createTokenSource({ env, expectedUser: opts.as, exec: (cmd) => runCommand(cmd[0], cmd.slice(1)) });
   const lfx = createLfxClient({ env, getToken, fetch });
-  const common = { exportData, env, only: opts.only, gh, reader: gh, lfx, issueState };
+  // Comments (the /lfx-url records) are read through the read-only client too,
+  // with or without --no-github; only GitHub writes depend on gh.
+  const common = { exportData, env, only: opts.only, gh, reader: issueReader, lfx, issueState };
   // LFX's own word that the token is --as's (GET /me), once the plan's checks
   // pass and before any plan is shown or anything is written.
   const accountConfirmed = async (plan) => {

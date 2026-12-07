@@ -348,7 +348,8 @@ node bin/lfx-upload.js create ../2027/01-Mar-May/lfx-export.json --env prod --as
   routes carry no stability guarantee, so a single program shows a breaking
   change before it touches the whole term.
 - **`--only 12,13`** limits a run to those issues. **`--no-github`** does the
-  LFX side only. **`--allow-lfid a,b`** limits who `invite` may invite; it is
+  LFX side only: nothing is written to GitHub, but the issues are still read
+  (their state and `/lfx-url` records). **`--allow-lfid a,b`** limits who `invite` may invite; it is
   required outside production, so dev never invites real mentors.
 - **Re-runs are safe.** A program already recorded on its issue, in the export,
   or in the run ledger is never created again, and a name already taken on LFX

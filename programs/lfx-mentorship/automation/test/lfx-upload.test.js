@@ -239,9 +239,13 @@ test('planCreate: assesses every program, reading each issue\'s comments', async
   assert.deepEqual(gh.calls, [['listComments', 12], ['listComments', 13]]);
 });
 
-test('planCreate: without GitHub, no comments are read', async () => {
-  const plan = await planCreate(planInputs({ reader: null }));
-  assert.deepEqual(plan.assessments.map((a) => a.action), ['create', 'create']);
+// The bot's /lfx-url record is the program's identity; it must be read even
+// with --no-github (which only stops GitHub writes), or a renamed or corrected
+// program could be created twice or invited under an old id.
+test('planCreate, planInvite and planSync: a comment reader is required', async () => {
+  await assert.rejects(planCreate(planInputs({ reader: null })), /comment reader/);
+  await assert.rejects(planInvite(invitePlanInputs({ reader: null })), /comment reader/);
+  await assert.rejects(planSync(invitePlanInputs({ reader: null })), /comment reader/);
 });
 
 test('planCreate: --only limits the run; an issue not in the export aborts it', async () => {
@@ -726,7 +730,7 @@ function invitePlanInputs(overrides = {}) {
   const recorded = (r) => ({ ...r, lfx_url: `https://mentorship.linuxfoundation.org/programs/${ID_A}` });
   return {
     exportData: exportOf(recorded(record({ mentors: [mentor('nate-double-u')] })), second()),
-    env: DEV, only: null, reader: null, ledger: [], allowLfid: ['Nate-Double-U'], lfx: inviteLfx(), issueState: allOpen, ...overrides,
+    env: DEV, only: null, reader: fakeGh(), ledger: [], allowLfid: ['Nate-Double-U'], lfx: inviteLfx(), issueState: allOpen, ...overrides,
   };
 }
 

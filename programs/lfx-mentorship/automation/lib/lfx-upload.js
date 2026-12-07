@@ -161,10 +161,19 @@ function requireIssueState(issueState) {
   if (typeof issueState !== 'function') throw new Error('An issue state reader is required: closed issues must never reach LFX.');
 }
 
+// The bot's /lfx-url record on each issue is the program's identity, so issue
+// comments are always read: --no-github stops GitHub writes, never these reads.
+function requireReader(reader) {
+  if (!reader || typeof reader.listComments !== 'function') {
+    throw new Error('An issue comment reader is required: the /lfx-url records must be read before LFX is touched.');
+  }
+}
+
 // Assess every selected program for `create`. Reads only. A non-empty
 // problems list means the run must not go ahead at all.
 async function planCreate({ exportData, env, only, reader, issueState, ...deps }) {
   requireIssueState(issueState);
+  requireReader(reader);
   const { programs, problems } = selectRun(exportData, env, only);
   if (problems.length) return { problems, assessments: [] };
   const assessments = [];
@@ -173,7 +182,7 @@ async function planCreate({ exportData, env, only, reader, issueState, ...deps }
       assessments.push({ issue: record.issue_number, action: 'closed', problems: [] });
       continue;
     }
-    const comments = reader ? await reader.listComments({ number: record.issue_number }) : null;
+    const comments = await reader.listComments({ number: record.issue_number });
     assessments.push(await assessCreate({ ...deps, record, comments }));
   }
   return { problems: [], assessments };
@@ -474,6 +483,7 @@ function mentorState({ lfid, email, id, roster, ledger, allowLfid }) {
 // problems list means the run must not go ahead at all.
 async function planInvite({ exportData, env, only, reader, ledger, allowLfid, lfx, issueState }) {
   requireIssueState(issueState);
+  requireReader(reader);
   const { programs, problems } = selectRun(exportData, env, only);
   if (problems.length) return { problems, assessments: [] };
   if (env.name !== 'prod' && !allowLfid) {
@@ -486,7 +496,7 @@ async function planInvite({ exportData, env, only, reader, ledger, allowLfid, lf
       assessments.push({ issue: record.issue_number, action: 'closed' });
       continue;
     }
-    const comments = reader ? await reader.listComments({ number: record.issue_number }) : null;
+    const comments = await reader.listComments({ number: record.issue_number });
     assessments.push(await assessInvite({ record, comments, ledger, allowLfid: allow, lfx }));
   }
   return { problems: wrongEnvironmentProblems(assessments, env), assessments };
@@ -630,6 +640,7 @@ async function assessSync({ record, comments, ledger, lfx }) {
 // Assess every selected program for `sync`. Reads only.
 async function planSync({ exportData, env, only, reader, ledger, lfx, issueState }) {
   requireIssueState(issueState);
+  requireReader(reader);
   const { programs, problems } = selectRun(exportData, env, only);
   if (problems.length) return { problems, assessments: [] };
   const assessments = [];
@@ -639,7 +650,7 @@ async function planSync({ exportData, env, only, reader, ledger, lfx, issueState
       assessments.push({ issue: record.issue_number, action: 'closed' });
       continue;
     }
-    const comments = reader ? await reader.listComments({ number: record.issue_number }) : null;
+    const comments = await reader.listComments({ number: record.issue_number });
     assessments.push(await assessSync({ record, comments, ledger, lfx }));
   }
   return { problems: wrongEnvironmentProblems(assessments, env), assessments };
