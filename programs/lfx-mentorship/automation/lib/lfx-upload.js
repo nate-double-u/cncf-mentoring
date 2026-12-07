@@ -628,11 +628,17 @@ async function assessSync({ record, comments, ledger, lfx }) {
 }
 
 // Assess every selected program for `sync`. Reads only.
-async function planSync({ exportData, env, only, gh, ledger, lfx }) {
+async function planSync({ exportData, env, only, gh, ledger, lfx, issueState }) {
+  requireIssueState(issueState);
   const { programs, problems } = selectRun(exportData, env, only);
   if (problems.length) return { problems, assessments: [] };
   const assessments = [];
   for (const record of programs) {
+    // A withdrawn proposal: no /lfx-url (the workflow refuses it), no card move.
+    if (await issueState(record.issue_number) === 'closed') {
+      assessments.push({ issue: record.issue_number, action: 'closed' });
+      continue;
+    }
     const comments = gh ? await gh.listComments({ number: record.issue_number }) : null;
     assessments.push(await assessSync({ record, comments, ledger, lfx }));
   }
@@ -670,6 +676,7 @@ function renderSyncPlan(plan, { env, apply }) {
   const lines = [`LFX sync (${env.name}), ${plan.assessments.length} programs:`];
   for (const a of plan.assessments) {
     if (a.action === 'not-created') { lines.push(`  #${a.issue} not created yet`); continue; }
+    if (a.action === 'closed') { lines.push(`  #${a.issue} closed: the issue is closed; skipped`); continue; }
     if (a.action === 'unknown-on-lfx') { lines.push(`  #${a.issue} unknown on LFX ${a.id}`); continue; }
     const lfx = a.action === 'invite'
       ? `LFX approved, mentors ${a.mentors.filter((x) => ON_PROGRAM.has(x.state)).length}/${a.mentors.length} on the program`

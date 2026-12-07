@@ -1214,3 +1214,20 @@ test('assessInvite: a mentor already on the roster by email (an email-only invit
   const a = await assessInvite(inviteInputs({ lfx: inviteLfx({ roster }) }));
   assert.equal(a.mentors[0].state, 'invited');
 });
+
+// A withdrawn proposal stays in the export; sync must not post /lfx-url for it
+// (the workflow refuses closed issues) or move its card.
+test('planSync: a closed issue is skipped before any read, and the reader is required', async () => {
+  const lfx = inviteLfx();
+  const gh = fakeGh();
+  const plan = await planSync(invitePlanInputs({ issueState: closedIssues(12), lfx, gh }));
+  assert.deepEqual(plan.assessments.map((a) => [a.issue, a.action, a.target ?? null]), [[12, 'closed', null], [13, 'not-created', null]]);
+  assert.deepEqual(gh.calls, [['listComments', 13]]);
+  assert.deepEqual(lfx.calls, []);
+  await assert.rejects(planSync(invitePlanInputs({ issueState: undefined })), /issue state/);
+});
+
+test('renderSyncPlan: a closed issue is listed as skipped', () => {
+  const lines = renderSyncPlan({ problems: [], assessments: [{ issue: 12, action: 'closed' }] }, { env: DEV, apply: false }).split('\n');
+  assert.equal(lines[1], '  #12 closed: the issue is closed; skipped');
+});
