@@ -196,3 +196,16 @@ test('mentor candidates: the search path and the LF usernames it returns', () =>
   assert.equal(routes.pickCandidateLfids({}), null);
   assert.equal(routes.pickCandidateLfids(null), null);
 });
+
+// A roster can only be trusted as complete when LFX says how many rows there
+// are and that is how many came back: otherwise a mentor on an unseen page
+// looks absent and could be emailed again.
+test('pickRoster: null unless meta.total is present and equals the rows returned', () => {
+  const rows = [{ username: 'a', status: 'approved' }];
+  assert.equal(routes.pickRoster({ data: rows }), null);
+  assert.equal(routes.pickRoster({ data: rows, meta: {} }), null);
+  assert.equal(routes.pickRoster({ data: rows, meta: { total: '1' } }), null);
+  assert.equal(routes.pickRoster({ data: rows, meta: { total: 0 } }), null);
+  assert.deepEqual(routes.pickRoster({ data: rows, meta: { total: 1 } }), { a: 'approved' });
+  assert.deepEqual(routes.pickRoster({ data: [], meta: { total: 0 } }), {});
+});

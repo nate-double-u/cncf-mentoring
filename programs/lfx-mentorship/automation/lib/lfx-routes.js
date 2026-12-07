@@ -142,14 +142,14 @@ function isApproved(status) {
 
 // The member-management roster: { data: [{ username, status, ... }], meta: { total } }.
 // Returns { <lowercased LF username>: <lowercased status> } for every mentor
-// with an LF account, or null when the shape is unrecognized or the roster
-// spans more than one page (a partial roster could make an invited mentor
-// look new). Statuses: invited, requested, pending, approved, declined,
+// with an LF account, or null when the shape is unrecognized or the page can't
+// be shown to be the whole roster (meta.total missing, or not equal to the rows
+// returned): a partial roster could make an invited mentor look new. Statuses: invited, requested, pending, approved, declined,
 // withdrawn. Confirmed by the mentorship API source and its maintainer.
 function pickRoster(resp) {
   if (!resp || !Array.isArray(resp.data)) return null;
-  const total = resp.meta && Number(resp.meta.total);
-  if (Number.isFinite(total) && total > resp.data.length) return null;
+  const total = resp.meta ? resp.meta.total : undefined;
+  if (typeof total !== 'number' || total !== resp.data.length) return null;
   const roster = {};
   for (const row of resp.data) {
     if (!row || !row.username) continue;
