@@ -51,14 +51,29 @@ function sameId(a, b) {
 // has one: the bot's /lfx-url record on the issue (only github-actions[bot]
 // comments count), the export's lfx_url, then this run's ledger. null when
 // none does. comments is null when GitHub is not consulted.
-function knownProgramId({ record, comments, ledger }) {
-  const fromIssue = programIdFromUrl(parseRecordedLfxUrl(comments || []));
-  if (fromIssue) return { id: fromIssue, source: 'issue' };
-  const fromExport = programIdFromUrl(record.lfx_url);
-  if (fromExport) return { id: fromExport, source: 'export' };
+function knownProgramId({ record, comments, ledger, env }) {
+  // Only this environment's program URLs name a program here: a URL from
+  // another environment (a production URL in a dev export) is reported as
+  // { foreign } rather than trusted.
+  const prefixes = programUrlPrefixes(env.repo);
+  const checked = (url, source) => (isProgramUrl(prefixes, url)
+    ? { id: programIdFromUrl(url), source }
+    : { foreign: url, source });
+  const recorded = parseRecordedLfxUrl(comments || []);
+  if (recorded) return checked(recorded, 'issue');
+  if (record.lfx_url) return checked(String(record.lfx_url).trim(), 'export');
   const created = (ledger || []).filter((r) => r.type === 'created' && r.issue === record.issue_number);
   if (created.length) return { id: String(created[created.length - 1].id).toLowerCase(), source: 'ledger' };
   return null;
+}
+
+function foreignUrlLine(a, env) {
+  return `  #${a.issue} foreign URL ${a.url}: not an LFX ${env.name} program URL; skipped`;
+}
+
+function foreignUrlProblem(issue, known, env) {
+  const where = known.source === 'issue' ? '/lfx-url record' : 'export lfx_url';
+  return `#${issue}'s ${where} (${known.foreign}) is not an LFX ${env.name} program URL; not using it. Correct the record on the issue.`;
 }
 
 // The issue's last create-intent line when no "created" or "create-refused"
@@ -70,9 +85,12 @@ function unresolvedCreate(ledger, issue) {
   return intents.length > settled ? intents[intents.length - 1] : null;
 }
 
-async function assessCreate({ record, termConfig, projectsYaml, toggleCopy, lfc102Required, artwork, comments, ledger, lfx }) {
+async function assessCreate({ record, termConfig, projectsYaml, toggleCopy, lfc102Required, artwork, comments, ledger, lfx, env }) {
   const issue = record.issue_number;
-  const known = knownProgramId({ record, comments, ledger });
+  const known = knownProgramId({ record, comments, ledger, env });
+  if (known && known.foreign) {
+    return { issue, action: 'blocked', payload: null, problems: [foreignUrlProblem(issue, known, env)] };
+  }
   if (known) {
     const exists = { issue, action: 'exists', id: known.id, source: known.source, problems: [] };
     // A logo is retried only on a program this tool created and has no logo
@@ -183,7 +201,7 @@ async function planCreate({ exportData, env, only, reader, issueState, ...deps }
       continue;
     }
     const comments = await reader.listComments({ number: record.issue_number });
-    assessments.push(await assessCreate({ ...deps, record, comments }));
+    assessments.push(await assessCreate({ ...deps, record, comments, env }));
   }
   return { problems: [], assessments };
 }
@@ -403,10 +421,11 @@ function renderRecordResult(records) {
 
 // What `invite` would do for one program. Reads only. Mentors are invited only
 // once LFX itself reports the program approved; the board is never consulted.
-async function assessInvite({ record, comments, ledger, allowLfid, lfx }) {
+async function assessInvite({ record, comments, ledger, allowLfid, lfx, env }) {
   const issue = record.issue_number;
-  const known = knownProgramId({ record, comments, ledger });
+  const known = knownProgramId({ record, comments, ledger, env });
   if (!known) return { issue, action: 'not-created' };
+  if (known.foreign) return { issue, action: 'foreign-url', url: known.foreign, source: known.source };
   const { id } = known;
   const program = await lfx.getProgram(id);
   if (!program) return { issue, action: 'unknown-on-lfx', id };
@@ -497,7 +516,7 @@ async function planInvite({ exportData, env, only, reader, ledger, allowLfid, lf
       continue;
     }
     const comments = await reader.listComments({ number: record.issue_number });
-    assessments.push(await assessInvite({ record, comments, ledger, allowLfid: allow, lfx }));
+    assessments.push(await assessInvite({ record, comments, ledger, allowLfid: allow, lfx, env }));
   }
   return { problems: wrongEnvironmentProblems(assessments, env), assessments };
 }
@@ -519,7 +538,7 @@ function renderInvitePlan(plan, { env, apply }) {
     return [`LFX invite (${env.name}) stopped before doing anything:`, ...plan.problems.map((p) => `  - ${p}`)].join('\n');
   }
   const lines = [`LFX invite (${env.name}), ${plan.assessments.length} programs:`];
-  const count = { invites: 0, approved: 0, 'not-approved': 0, 'not-created': 0, 'unknown-on-lfx': 0, closed: 0 };
+  const count = { invites: 0, approved: 0, 'not-approved': 0, 'not-created': 0, 'unknown-on-lfx': 0, closed: 0, 'foreign-url': 0 };
   for (const a of plan.assessments) {
     if (a.action === 'invite') {
       count.approved += 1;
@@ -538,11 +557,12 @@ function renderInvitePlan(plan, { env, apply }) {
       if (a.action === 'not-approved') lines.push(`  #${a.issue} not approved ${a.id} (LFX status: ${a.status})`);
       if (a.action === 'unknown-on-lfx') lines.push(`  #${a.issue} unknown on LFX ${a.id}`);
       if (a.action === 'closed') lines.push(`  #${a.issue} closed: the issue is closed; nobody is invited`);
+      if (a.action === 'foreign-url') lines.push(foreignUrlLine(a, env));
     }
   }
   lines.push(`${count.invites} to invite in ${count.approved} approved program${count.approved === 1 ? '' : 's'}; `
     + `${count['not-approved']} not approved yet, ${count['not-created']} not created, ${count['unknown-on-lfx']} unknown on LFX`
-    + `${count.closed ? `, ${count.closed} closed` : ''}.`);
+    + `${count.closed ? `, ${count.closed} closed` : ''}${count['foreign-url'] ? `, ${count['foreign-url']} foreign URL` : ''}.`);
   if (!apply) lines.push('Dry run: nothing was written. Re-run with --apply to invite.');
   return lines.join('\n');
 }
@@ -627,10 +647,10 @@ const ON_PROGRAM = new Set(['member', 'invited']);
 
 // Where `sync` would put one program's card, from live LFX state. Reads only.
 // Builds on assessInvite with no allow-list, so every mentor counts.
-async function assessSync({ record, comments, ledger, lfx }) {
-  const a = await assessInvite({ record, comments, ledger, allowLfid: null, lfx });
+async function assessSync({ record, comments, ledger, lfx, env }) {
+  const a = await assessInvite({ record, comments, ledger, allowLfid: null, lfx, env });
   const recordedUrl = parseRecordedLfxUrl(comments || []);
-  if (a.action === 'not-created') return a;
+  if (a.action === 'not-created' || a.action === 'foreign-url') return a;
   let target = null;
   if (a.action === 'not-approved') target = POSTED;
   if (a.action === 'invite') target = a.mentors.every((x) => ON_PROGRAM.has(x.state)) ? MENTORS_ADDED : APPROVED;
@@ -651,7 +671,7 @@ async function planSync({ exportData, env, only, reader, ledger, lfx, issueState
       continue;
     }
     const comments = await reader.listComments({ number: record.issue_number });
-    assessments.push(await assessSync({ record, comments, ledger, lfx }));
+    assessments.push(await assessSync({ record, comments, ledger, lfx, env }));
   }
   return { problems: wrongEnvironmentProblems(assessments, env), assessments };
 }
@@ -688,6 +708,7 @@ function renderSyncPlan(plan, { env, apply }) {
   for (const a of plan.assessments) {
     if (a.action === 'not-created') { lines.push(`  #${a.issue} not created yet`); continue; }
     if (a.action === 'closed') { lines.push(`  #${a.issue} closed: the issue is closed; skipped`); continue; }
+    if (a.action === 'foreign-url') { lines.push(foreignUrlLine(a, env)); continue; }
     if (a.action === 'unknown-on-lfx') { lines.push(`  #${a.issue} unknown on LFX ${a.id}`); continue; }
     const lfx = a.action === 'invite'
       ? `LFX approved, mentors ${a.mentors.filter((x) => ON_PROGRAM.has(x.state)).length}/${a.mentors.length} on the program`

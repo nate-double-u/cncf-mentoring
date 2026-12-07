@@ -53,26 +53,28 @@ const ID_B = '22222222-2222-4222-8222-222222222222';
 const ID_C = '33333333-3333-4333-8333-333333333333';
 const BOT = { login: 'github-actions[bot]' };
 const botRecord = (id) => ({ user: BOT, body: `LFX URL recorded from @nate-double-u: https://mentorship.linuxfoundation.org/programs/${id}` });
+// The single-program fixtures use production URLs, so they run as production.
+const PROD_ENV = { name: 'prod', repo: 'cncf/mentoring', siteBase: 'https://mentorship.linuxfoundation.org/programs/' };
 
 test('knownProgramId: the bot record wins, then the export, then the ledger', () => {
   const record = { issue_number: 7, lfx_url: `https://mentorship.linuxfoundation.org/programs/${ID_B}` };
   const ledger = [{ type: 'created', issue: 7, id: ID_C }];
-  assert.deepEqual(knownProgramId({ record, comments: [botRecord(ID_A)], ledger }), { id: ID_A, source: 'issue' });
-  assert.deepEqual(knownProgramId({ record, comments: [], ledger }), { id: ID_B, source: 'export' });
-  assert.deepEqual(knownProgramId({ record: { ...record, lfx_url: null }, comments: [], ledger }), { id: ID_C, source: 'ledger' });
-  assert.equal(knownProgramId({ record: { ...record, lfx_url: null }, comments: [], ledger: [] }), null);
+  assert.deepEqual(knownProgramId({ record, comments: [botRecord(ID_A)], ledger , env: PROD_ENV }), { id: ID_A, source: 'issue' });
+  assert.deepEqual(knownProgramId({ record, comments: [], ledger , env: PROD_ENV }), { id: ID_B, source: 'export' });
+  assert.deepEqual(knownProgramId({ record: { ...record, lfx_url: null }, comments: [], ledger , env: PROD_ENV }), { id: ID_C, source: 'ledger' });
+  assert.equal(knownProgramId({ record: { ...record, lfx_url: null }, comments: [], ledger: [] , env: PROD_ENV }), null);
 });
 
 test('knownProgramId: only bot records count, and only this issue\'s ledger lines', () => {
   const record = { issue_number: 7, lfx_url: null };
   const spoof = { user: { login: 'someone' }, body: botRecord(ID_A).body };
   const ledger = [{ type: 'created', issue: 8, id: ID_C }, { type: 'create-intent', issue: 7, name: 'x' }];
-  assert.equal(knownProgramId({ record, comments: [spoof], ledger }), null);
+  assert.equal(knownProgramId({ record, comments: [spoof], ledger , env: PROD_ENV }), null);
 });
 
 test('knownProgramId: comments are optional (no GitHub access)', () => {
   const record = { issue_number: 7, lfx_url: null };
-  assert.deepEqual(knownProgramId({ record, comments: null, ledger: [{ type: 'created', issue: 7, id: ID_C }] }), { id: ID_C, source: 'ledger' });
+  assert.deepEqual(knownProgramId({ record, comments: null, ledger: [{ type: 'created', issue: 7, id: ID_C }] , env: PROD_ENV }), { id: ID_C, source: 'ledger' });
 });
 
 // ── assessCreate: what `create` would do for one program (reads only) ──
@@ -109,6 +111,7 @@ function assessInputs(overrides = {}) {
     artwork: ARTWORK,
     comments: [],
     ledger: [],
+    env: PROD_ENV,
     lfx: fakeLfx(),
     ...overrides,
   };
@@ -227,12 +230,12 @@ const allOpen = async () => 'open';
 const closedIssues = (...closed) => async (number) => (closed.includes(number) ? 'closed' : 'open');
 
 function planInputs(overrides = {}) {
-  const { record: _r, comments: _c, ...shared } = assessInputs();
+  const { record: _r, comments: _c, env: _e, ...shared } = assessInputs();
   return { ...shared, env: DEV, exportData: exportOf(record(), second()), only: null, reader: fakeGh(), issueState: allOpen, ...overrides };
 }
 
 test('planCreate: assesses every program, reading each issue\'s comments', async () => {
-  const gh = fakeGh({ 13: [botRecord(ID_A)] });
+  const gh = fakeGh({ 13: [devRecord(ID_A)] });
   const plan = await planCreate(planInputs({ reader: gh }));
   assert.deepEqual(plan.problems, []);
   assert.deepEqual(plan.assessments.map((a) => [a.issue, a.action]), [[12, 'create'], [13, 'exists']]);
@@ -650,7 +653,7 @@ function inviteLfx({ program = { status: 'published', raw: {} }, roster = {}, ca
 function inviteInputs(overrides = {}) {
   return {
     record: record({ lfx_url: `https://mentorship.linuxfoundation.org/programs/${ID_A}`, mentors: [mentor('ada')] }),
-    comments: [], ledger: [], allowLfid: null, lfx: inviteLfx(), ...overrides,
+    comments: [], ledger: [], allowLfid: null, lfx: inviteLfx(), env: PROD_ENV, ...overrides,
   };
 }
 
@@ -727,7 +730,7 @@ test('assessInvite: --allow-lfid limits who is invited; an unreadable roster mea
 
 // ── planInvite ──
 function invitePlanInputs(overrides = {}) {
-  const recorded = (r) => ({ ...r, lfx_url: `https://mentorship.linuxfoundation.org/programs/${ID_A}` });
+  const recorded = (r) => ({ ...r, lfx_url: DEV_URL(ID_A) });
   return {
     exportData: exportOf(recorded(record({ mentors: [mentor('nate-double-u')] })), second()),
     env: DEV, only: null, reader: fakeGh(), ledger: [], allowLfid: ['Nate-Double-U'], lfx: inviteLfx(), issueState: allOpen, ...overrides,
@@ -931,7 +934,7 @@ test('assessSync: the target column follows LFX status and the mentors', async (
 });
 
 test('planSync: assesses every program, reading comments; no allow-list needed', async () => {
-  const gh = fakeGh({ 12: [botRecord(ID_A)] });
+  const gh = fakeGh({ 12: [devRecord(ID_A)] });
   const plan = await planSync({ ...invitePlanInputs({ reader: gh }), allowLfid: undefined });
   assert.deepEqual(plan.problems, []);
   assert.deepEqual(plan.assessments.map((a) => [a.issue, a.action, a.target ?? null]), [[12, 'invite', 'LFX Approved'], [13, 'not-created', null]]);
@@ -1234,4 +1237,40 @@ test('planSync: a closed issue is skipped before any read, and the reader is req
 test('renderSyncPlan: a closed issue is listed as skipped', () => {
   const lines = renderSyncPlan({ problems: [], assessments: [{ issue: 12, action: 'closed' }] }, { env: DEV, apply: false }).split('\n');
   assert.equal(lines[1], '  #12 closed: the issue is closed; skipped');
+});
+
+// ── recorded URLs must belong to this environment ──
+// A production URL in a dev export (or the reverse) names a program LFX dev
+// doesn't have; trusting it would skip the create, or record a dev URL with a
+// production id. It is reported, never used.
+const DEV_URL = (id) => `https://mentorship.dev.lfx.dev/programs/${id}`;
+const DEV_ENV = { name: 'dev', repo: 'nate-double-u/cncf-mentoring', siteBase: 'https://mentorship.dev.lfx.dev/programs/' };
+const devRecord = (id) => ({ user: BOT, body: `LFX URL recorded from @nate-double-u: ${DEV_URL(id)}` });
+
+test('knownProgramId: a recorded URL from another environment is reported, not trusted', () => {
+  const record = { issue_number: 7, lfx_url: null };
+  assert.deepEqual(knownProgramId({ record, comments: [devRecord(ID_A)], ledger: [], env: DEV_ENV }), { id: ID_A, source: 'issue' });
+  assert.deepEqual(knownProgramId({ record, comments: [botRecord(ID_A)], ledger: [], env: DEV_ENV }),
+    { foreign: `https://mentorship.linuxfoundation.org/programs/${ID_A}`, source: 'issue' });
+  assert.deepEqual(knownProgramId({ record: { ...record, lfx_url: `https://mentorship.linuxfoundation.org/programs/${ID_B}` }, comments: [], ledger: [], env: DEV_ENV }),
+    { foreign: `https://mentorship.linuxfoundation.org/programs/${ID_B}`, source: 'export' });
+});
+
+test('assessCreate and assessInvite: a foreign recorded URL blocks the program', async () => {
+  const c = await assessCreate(assessInputs({ env: DEV_ENV, comments: [botRecord(ID_A)] }));
+  assert.equal(c.action, 'blocked');
+  assert.deepEqual(c.problems, [`#12's /lfx-url record (https://mentorship.linuxfoundation.org/programs/${ID_A}) is not an LFX dev program URL; not using it. Correct the record on the issue.`]);
+  const i = await assessInvite(inviteInputs({ env: DEV_ENV }));
+  assert.deepEqual(i, { issue: 12, action: 'foreign-url', url: `https://mentorship.linuxfoundation.org/programs/${ID_A}`, source: 'export' });
+});
+
+test('renderInvitePlan and renderSyncPlan: a foreign recorded URL is shown and counted', () => {
+  const a = { issue: 12, action: 'foreign-url', url: 'https://mentorship.linuxfoundation.org/programs/x', source: 'issue' };
+  const invite = renderInvitePlan({ problems: [], assessments: [a] }, { env: DEV, apply: false }).split('\n');
+  assert.deepEqual(invite.slice(1, 3), [
+    '  #12 foreign URL https://mentorship.linuxfoundation.org/programs/x: not an LFX dev program URL; skipped',
+    '0 to invite in 0 approved programs; 0 not approved yet, 0 not created, 0 unknown on LFX, 1 foreign URL.',
+  ]);
+  const sync = renderSyncPlan({ problems: [], assessments: [a] }, { env: DEV, apply: false }).split('\n');
+  assert.equal(sync[1], '  #12 foreign URL https://mentorship.linuxfoundation.org/programs/x: not an LFX dev program URL; skipped');
 });
