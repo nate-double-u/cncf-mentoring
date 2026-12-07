@@ -488,11 +488,18 @@ const URL_A = `https://mentorship.linuxfoundation.org/programs/${ID_A}`;
 
 // A fake GitHub client for the record step. `comments` is what each
 // listComments call returns, in order (the last one repeats).
-function recordGh({ comments = [[]], status = 'Exported', statusError = null } = {}) {
+// `active` is what each activeWorkflowRuns call returns, in order (the last
+// repeats); idle by default.
+function recordGh({ comments = [[]], status = 'Exported', statusError = null, active = [0] } = {}) {
   const calls = [];
   let reads = 0;
+  let checks = 0;
   return {
     calls,
+    async activeWorkflowRuns({ workflow }) {
+      calls.push(['activeWorkflowRuns', workflow]);
+      return active[Math.min(checks++, active.length - 1)];
+    },
     async listComments({ number }) {
       calls.push(['listComments', number]);
       return comments[Math.min(reads++, comments.length - 1)];
@@ -540,6 +547,7 @@ test('recordProgram: posts /lfx-url, waits for the bot record, then the card and
   assert.deepEqual(r, { issue: 12, id: ID_A, url: URL_A, recorded: 'posted', card: 'moved to Posted to LFX', field: 'set' });
   assert.deepEqual(gh.calls, [
     ['listComments', 12],
+    ['activeWorkflowRuns', 'lfx-proposal-approvals.yml'],
     ['postComment', 12, `/lfx-url ${URL_A}`],
     ['listComments', 12],
     ['listComments', 12],
@@ -557,7 +565,7 @@ test('recordProgram: no bot record within the wait leaves the card alone and say
   const r = await recordProgram(recordInputs({ gh, waitTries: 3 }));
   assert.deepEqual(r, { issue: 12, id: ID_A, url: URL_A, recorded: 'posted, no bot record yet',
     note: 'Check #12: the /lfx-url workflow may have rejected the command or still be running.' });
-  assert.deepEqual(gh.calls.map((c) => c[0]), ['listComments', 'postComment', 'listComments', 'listComments', 'listComments']);
+  assert.deepEqual(gh.calls.map((c) => c[0]), ['listComments', 'activeWorkflowRuns', 'postComment', 'listComments', 'listComments', 'listComments']);
 });
 
 test('recordProgram: an issue that already records this URL gets no new command', async () => {
@@ -1273,4 +1281,45 @@ test('renderInvitePlan and renderSyncPlan: a foreign recorded URL is shown and c
   ]);
   const sync = renderSyncPlan({ problems: [], assessments: [a] }, { env: DEV, apply: false }).split('\n');
   assert.equal(sync[1], '  #12 foreign URL https://mentorship.linuxfoundation.org/programs/x: not an LFX dev program URL; skipped');
+});
+
+// Each /lfx-url run rebuilds the term's URLs pull request from a snapshot; an
+// older run finishing last would overwrite URLs a newer one added. So no
+// command is posted while an approvals run is queued or in progress.
+// LOCKED: regression for overwritten LFX URLs (overlapping /lfx-url runs rebuilt the URLs PR from stale snapshots; PR 260 review, 2026-12-08).
+test('recordProgram: waits until no /lfx-url workflow run is active before posting', async () => {
+  const gh = recordGh({ comments: [[], [botRecord(ID_A)]], active: [2, 1, 0] });
+  const sleeps = [];
+  const r = await recordProgram(recordInputs({ gh, sleep: async (ms) => sleeps.push(ms), idleTries: 5, idleMs: 7000 }));
+  assert.equal(r.recorded, 'posted');
+  const names = gh.calls.map((c) => c[0]);
+  assert.deepEqual(names.slice(0, 5), ['listComments', 'activeWorkflowRuns', 'activeWorkflowRuns', 'activeWorkflowRuns', 'postComment']);
+  assert.deepEqual(sleeps.slice(0, 2), [7000, 7000]);
+});
+
+test('recordProgram: a workflow still busy at the limit means nothing is posted', async () => {
+  const gh = recordGh({ active: [1] });
+  const r = await recordProgram(recordInputs({ gh, idleTries: 3 }));
+  assert.deepEqual(r, { issue: 12, id: ID_A, url: URL_A, recorded: 'no', reason: 'busy',
+    note: 'The /lfx-url workflow was still running after waiting; nothing was posted for #12. Run sync again later.' });
+  assert.equal(gh.calls.filter((c) => c[0] === 'postComment').length, 0);
+});
+
+test('runRecord: stops after a program the busy workflow kept from being recorded', async () => {
+  const plan = { problems: [], assessments: [
+    { issue: 12, action: 'exists', id: ID_A, source: 'ledger' },
+    { issue: 13, action: 'exists', id: ID_B, source: 'ledger' },
+  ] };
+  const gh = recordGh({ active: [1] });
+  const records = await runRecord({ plan, result: { stopped: null, outcomes: [] }, env: PROD_SITE, gh, board: BOARD, sleep: noSleep, idleTries: 2 });
+  assert.deepEqual(records.map((r) => [r.issue, r.reason]), [[12, 'busy']]);
+  assert.equal(gh.calls.filter((c) => c[0] === 'listComments' && c[1] === 13).length, 0);
+});
+
+test('runSync: stops when the busy workflow kept a program from being recorded; its card stays', async () => {
+  const gh = recordGh({ active: [1], status: 'Exported' });
+  const result = await runSync({ problems: [], assessments: [syncItem(), syncItem({ issue: 13, id: ID_B })] },
+    { env: PROD_SITE, gh, board: BOARD, sleep: noSleep, idleTries: 2 });
+  assert.deepEqual(result.map((r) => [r.issue, r.record.reason, r.card]), [[12, 'busy', 'left alone: the issue\'s LFX URL is not confirmed']]);
+  assert.deepEqual(statuses(gh), []);
 });

@@ -373,6 +373,10 @@ node bin/lfx-upload.js create ../2027/01-Mar-May/lfx-export.json --env prod --as
   `Posted to LFX` or `LFX Approved`; a card you moved by hand is never pulled
   back. The `LFX URL` text field is filled when the board has one. Your `gh`
   login must be a global approver, as for `/lfx-url`.
+- **One `/lfx-url` at a time.** Each command's workflow run rebuilds the
+  term's URLs PR, so the uploader posts the next command only once no
+  approvals run is queued or running. If the workflow stays busy for about ten
+  minutes, it stops and says so; run `sync` again later.
 
 ---
 
