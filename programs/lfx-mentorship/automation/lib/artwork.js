@@ -23,10 +23,9 @@ const bare = (s) => lower(s).replace(/[^a-z0-9]/g, '');
 // Candidate artwork directory names for a project, most specific first, each
 // with how it is compared to a directory name: ignoring case, and for the last
 // one also ignoring punctuation on both sides.
-function candidateDirs(project, overrides) {
+function candidateDirs(project) {
   const stem = String(project.logo || '').split('/').pop().replace(/\.[a-z0-9]+$/i, '');
   return [
-    [ownValue(overrides.dirs, project.name), lower],
     [project.slug, lower],
     [projectSlug(project.name), lower],
     [stem, lower],
@@ -44,11 +43,26 @@ function artworkDirs(paths) {
   return [...dirs];
 }
 
+// A dirs override is followed exactly, or reported; it never falls back to an
+// automatic match. The exact name wins (so it can tell apart directories that
+// differ only in case); otherwise a single match ignoring case is used.
+function overrideDir(project, override, dirs) {
+  if (dirs.includes(override)) return { dir: override };
+  const found = dirs.filter((d) => lower(d) === lower(override));
+  if (found.length === 1) return { dir: found[0] };
+  if (found.length > 1) {
+    return { problem: `The dirs override for ${project.name} (${override}) matches several artwork directories (${found.join(', ')}); spell it exactly.` };
+  }
+  return { problem: `The dirs override for ${project.name} (${override}) is not a directory in cncf/artwork.` };
+}
+
 // → { dir } for the first candidate that names exactly one directory, a
 // { problem } when it names several, or {} when none match.
 function findDir(project, overrides, paths) {
   const dirs = artworkDirs(paths);
-  for (const [name, norm] of candidateDirs(project, overrides)) {
+  const override = ownValue(overrides.dirs, project.name);
+  if (override) return overrideDir(project, override, dirs);
+  for (const [name, norm] of candidateDirs(project)) {
     const found = dirs.filter((d) => norm(d) === norm(name));
     if (found.length === 1) return { dir: found[0] };
     if (found.length > 1) {
@@ -85,8 +99,10 @@ function resolveLogo({ project, paths, overrides }) {
   if (problem) return { problem };
   if (!dir) return { problem: `No artwork for ${project.name} in cncf/artwork.` };
   const folder = `projects/${dir}/icon/color/`;
-  // Folder names vary in case (Icon/Color).
-  const inFolder = paths.filter((p) => lower(p).startsWith(lower(folder)));
+  // Only the chosen directory, spelled exactly; its icon/color folder names
+  // vary in case (Icon/Color).
+  const base = `projects/${dir}/`;
+  const inFolder = paths.filter((p) => p.startsWith(base) && lower(p.slice(base.length)).startsWith('icon/color/'));
   return pickIcon(inFolder, folder, 'png') || pickIcon(inFolder, folder, 'svg')
     || { problem: `No PNG or SVG in ${folder}; add a files override.` };
 }

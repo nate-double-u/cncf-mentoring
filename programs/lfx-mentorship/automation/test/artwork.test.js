@@ -140,3 +140,26 @@ test('resolveLogo: a name that matches two directories is a problem, not a pick'
   assert.deepEqual(resolveLogo({ project: p, paths: [icon('k8up'), icon('K8up')], overrides: NO_OVERRIDES }),
     { problem: 'K8up matches several artwork directories (k8up, K8up); add a dirs override.' });
 });
+
+// A dirs override is someone's explicit choice: it is followed exactly or
+// reported, never quietly replaced by an automatic match.
+test('resolveLogo: a dirs override naming no directory is a problem, not a fallback', () => {
+  const p = project({ name: 'Falco', slug: 'falco' });
+  const overrides = { dirs: { Falco: 'falco-renamed' }, files: {} };
+  assert.deepEqual(resolveLogo({ project: p, paths: [icon('falco')], overrides }),
+    { problem: 'The dirs override for Falco (falco-renamed) is not a directory in cncf/artwork.' });
+});
+
+test('resolveLogo: a dirs override is matched exactly first, so it can tell apart directories differing in case', () => {
+  const p = project({ name: 'K8up', slug: 'k8up', logo: '' });
+  const paths = [icon('k8up'), icon('K8up')];
+  assert.equal(resolveLogo({ project: p, paths, overrides: { dirs: { K8up: 'K8up' }, files: {} } }).path, icon('K8up'));
+  assert.equal(resolveLogo({ project: p, paths, overrides: { dirs: { K8up: 'k8up' }, files: {} } }).path, icon('k8up'));
+});
+
+test('resolveLogo: a dirs override in another case is used when exactly one directory matches it', () => {
+  const p = project({ name: 'openGemini', slug: 'x', logo: '' });
+  assert.equal(resolveLogo({ project: p, paths: [icon('openGemini')], overrides: { dirs: { openGemini: 'OPENGEMINI' }, files: {} } }).path, icon('openGemini'));
+  const two = resolveLogo({ project: project({ name: 'K8up', slug: 'x', logo: '' }), paths: [icon('k8up'), icon('K8up')], overrides: { dirs: { K8up: 'K8UP' }, files: {} } });
+  assert.deepEqual(two, { problem: 'The dirs override for K8up (K8UP) matches several artwork directories (k8up, K8up); spell it exactly.' });
+});
