@@ -27,6 +27,7 @@ const { termPaths } = require('../lib/term-paths');
 const { parseOverrides } = require('../lib/artwork');
 const { TOGGLE_COPY, LFC102_REQUIRED } = require('../lib/prerequisites');
 const { openRunManifest } = require('../lib/run-manifest');
+const { acquireRunLock } = require('../lib/run-lock');
 const { CNCF_APPROVED } = require('../lib/gates');
 const upload = require('../lib/lfx-upload');
 
@@ -97,6 +98,13 @@ async function main(argv) {
   const { identity, termConfig } = loadTerm(exportData);
   const projectsYaml = read(path.join(AUTOMATION_DIR, 'projects.yml'));
   const ledger = openRunManifest({ path: upload.uploadLedgerPath(AUTOMATION_DIR, env, identity) });
+  // One --apply run at a time per environment and term (lib/run-lock.js),
+  // released however this process ends short of being killed outright.
+  if (opts.apply) {
+    const lock = acquireRunLock({ path: upload.uploadLockPath(AUTOMATION_DIR, env, identity) });
+    process.once('exit', () => lock.release());
+    process.once('SIGINT', () => { lock.release(); process.exit(130); });
+  }
 
   // Each issue's live state is read before anything goes to LFX, with or
   // without --no-github (a read, not a write): a withdrawn proposal stays in

@@ -41,6 +41,12 @@ function uploadLedgerPath(baseDir, env, identity) {
   return path.join(baseDir, RUNS_DIR, `lfx-upload-${env.name}-${identity.year}-t${identity.number}.jsonl`);
 }
 
+// The lock that keeps a second --apply run off the same environment and term
+// (lib/run-lock.js), next to the ledger.
+function uploadLockPath(baseDir, env, identity) {
+  return uploadLedgerPath(baseDir, env, identity).replace(/\.jsonl$/, '.lock');
+}
+
 // Program ids compared ignoring case (a UUID may be written in either case;
 // ledger lines written before ids were lowercased may be uppercase).
 function sameId(a, b) {
@@ -902,7 +908,7 @@ async function accountProblems({ lfx, as, env }) {
 }
 
 module.exports = {
-  exportRepoProblems, uploadLedgerPath, knownProgramId, assessCreate, planCreate, renderCreatePlan,
+  exportRepoProblems, uploadLedgerPath, uploadLockPath, knownProgramId, assessCreate, planCreate, renderCreatePlan,
   runCreate, renderCreateResult, recordProgram, githubWriteProblems, runRecord, renderRecordResult,
   assessInvite, planInvite, renderInvitePlan, runInvite, renderInviteResult,
   assessSync, planSync, runSync, renderSyncPlan, renderSyncResult, accountProblems,

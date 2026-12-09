@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const {
-  exportRepoProblems, uploadLedgerPath, knownProgramId, assessCreate, planCreate, renderCreatePlan,
+  exportRepoProblems, uploadLedgerPath, uploadLockPath, knownProgramId, assessCreate, planCreate, renderCreatePlan,
   runCreate, renderCreateResult, recordProgram, githubWriteProblems, runRecord, renderRecordResult,
   assessInvite, planInvite, renderInvitePlan, runInvite, renderInviteResult,
   assessSync, planSync, runSync, renderSyncPlan, renderSyncResult, accountProblems,
@@ -46,6 +46,12 @@ test('uploadLedgerPath: one ledger per environment and term, apart from populate
   assert.equal(p, '/base/.runs/lfx-upload-dev-2027-t1.jsonl');
   assert.notEqual(p, runManifestPath('/base', identity, DEV.repo));
   assert.equal(uploadLedgerPath('/base', { name: 'prod' }, identity), '/base/.runs/lfx-upload-prod-2027-t1.jsonl');
+});
+
+test('uploadLockPath: one lock per environment and term, next to its ledger', () => {
+  const identity = { year: 2027, number: 1 };
+  assert.equal(uploadLockPath('/base', DEV, identity), '/base/.runs/lfx-upload-dev-2027-t1.lock');
+  assert.equal(uploadLockPath('/base', { name: 'prod' }, identity), '/base/.runs/lfx-upload-prod-2027-t1.lock');
 });
 
 const ID_A = '11111111-1111-4111-8111-111111111111';
