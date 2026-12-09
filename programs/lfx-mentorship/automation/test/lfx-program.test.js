@@ -264,3 +264,21 @@ test('buildProgram: a program with no skills is a problem', async () => {
   assert.equal(payload, null);
   assert.deepEqual(problems, ['The program lists no skills or technologies (LFX needs at least one).']);
 });
+
+// GitHub's own top-level routes are not repository owners: an upstream link to
+// an org project board or a personal issue list has no repository to name.
+test('buildProgram: an upstream link on a reserved GitHub route has no repository URL', async () => {
+  for (const upstream of [
+    'https://github.com/orgs/kubernetes/projects/5',
+    'https://github.com/issues/assigned',
+    'https://github.com/pulls/review-requested',
+    'https://github.com/users/someone/projects/1',
+    'https://github.com/settings/profile',
+    'https://github.com/marketplace/actions',
+  ]) {
+    const { problems } = await buildProgram(inputs({ record: record({ upstream_issue_url: upstream }) }));
+    assert.deepEqual(problems, [`No repository URL: the upstream issue link "${upstream}" is not on a GitHub repository.`], upstream);
+  }
+  const ok = await buildProgram(inputs({ record: record({ upstream_issue_url: 'https://github.com/kubernetes/kubernetes/issues?q=label%3Aarea%2Fapi' }) }));
+  assert.equal(ok.payload.repositoryUrl, 'https://github.com/kubernetes/kubernetes');
+});

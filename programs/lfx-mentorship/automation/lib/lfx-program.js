@@ -54,6 +54,14 @@ function mergeSkills(...lists) {
   return out;
 }
 
+// GitHub's own top-level routes, which are never a repository owner (an org's
+// project board, a personal issue list, settings, ...).
+const RESERVED_GITHUB_ROUTES = new Set([
+  'about', 'apps', 'codespaces', 'collections', 'enterprise', 'explore', 'features', 'issues',
+  'login', 'marketplace', 'new', 'notifications', 'organizations', 'orgs', 'pricing', 'pulls',
+  'search', 'settings', 'sponsors', 'topics', 'users',
+]);
+
 // https://github.com/<owner>/<repo> from any link inside that repository, or null.
 function githubRepoRoot(link) {
   let url;
@@ -64,7 +72,8 @@ function githubRepoRoot(link) {
   }
   if (!/^(www\.)?github\.com$/i.test(url.hostname)) return null;
   const [owner, repo] = url.pathname.split('/').filter(Boolean);
-  return owner && repo ? `https://github.com/${owner}/${repo}` : null;
+  if (!owner || !repo || RESERVED_GITHUB_ROUTES.has(owner.toLowerCase())) return null;
+  return `https://github.com/${owner}/${repo}`;
 }
 
 const CUSTOM_PREREQ_PROBLEMS = {
