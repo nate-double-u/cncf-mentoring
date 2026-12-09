@@ -342,6 +342,9 @@ function loggingLedger(events, records = []) {
   return { ...ledger, append: (r) => { events.push(['ledger', r.type]); ledger.append(r); }, lines: ledger.lines };
 }
 
+// The live issue reads every LFX run rechecks right before a program's writes.
+const stillOpen = { issueState: async () => 'open', issueApproved: async () => true };
+
 const toCreate = (overrides = {}) => ({
   issue: 12, action: 'create', problems: [],
   payload: { name: 'Prog A' },
@@ -353,7 +356,7 @@ test('runCreate: intent line, create, id line at once, then the logo', async () 
   const events = [];
   const ledger = loggingLedger(events);
   const result = await runCreate({ problems: [], assessments: [toCreate()] },
-    { lfx: writeLfx(events), ledger, artwork: writeArtwork(events), now: NOW });
+    { lfx: writeLfx(events), ledger, artwork: writeArtwork(events), now: NOW, ...stillOpen });
   assert.deepEqual(events, [
     ['ledger', 'create-intent'],
     ['createProgram', 'Prog A'],
@@ -376,7 +379,7 @@ test('runCreate: a failed create stops the run, leaving its intent line for the 
   const plan = { problems: [], assessments: [toCreate(), toCreate({ issue: 13, payload: { name: 'Prog B' } })] };
   const result = await runCreate(plan, {
     lfx: writeLfx(events, { createError: new Error('POST /mentorship/v1/programs -> HTTP 503') }),
-    ledger, artwork: writeArtwork(events), now: NOW,
+    ledger, artwork: writeArtwork(events), now: NOW, ...stillOpen,
   });
   assert.deepEqual(result, {
     stopped: { issue: 12, error: 'POST /mentorship/v1/programs -> HTTP 503' },
@@ -392,7 +395,7 @@ test('runCreate: a failed logo upload is reported and the run goes on', async ()
   const plan = { problems: [], assessments: [toCreate(), toCreate({ issue: 13, payload: { name: 'Prog B' } })] };
   const result = await runCreate(plan, {
     lfx: writeLfx(events, { logoError: new Error('POST /logo-upload -> HTTP 413') }),
-    ledger, artwork: writeArtwork(events), now: NOW,
+    ledger, artwork: writeArtwork(events), now: NOW, ...stillOpen,
   });
   assert.equal(result.stopped, null);
   assert.deepEqual(result.outcomes.map((o) => [o.issue, o.logo]), [
@@ -406,7 +409,7 @@ test('runCreate: no artwork, an oversized file, or an SVG', async () => {
   const run = async (logo, artworkOpts) => {
     const events = [];
     const result = await runCreate({ problems: [], assessments: [toCreate({ logo })] },
-      { lfx: writeLfx(events), ledger: memLedger(), artwork: writeArtwork(events, artworkOpts), now: NOW });
+      { lfx: writeLfx(events), ledger: memLedger(), artwork: writeArtwork(events, artworkOpts), now: NOW, ...stillOpen });
     return { logo: result.outcomes[0].logo, events: events.filter((e) => e[0] !== 'createProgram') };
   };
   assert.deepEqual(await run({ problem: 'No artwork for A in cncf/artwork.' }),
@@ -439,7 +442,7 @@ test('runCreate: retries a due logo on an existing program, creating nothing', a
   const exists = { issue: 12, action: 'exists', id: ID_A, source: 'issue', problems: [], retryLogo: true,
     logo: { path: 'projects/a/icon/color/a.png', format: 'png' } };
   const result = await runCreate({ problems: [], assessments: [exists, { ...exists, issue: 13, retryLogo: undefined }] },
-    { lfx: writeLfx(events), ledger, artwork: writeArtwork(events), now: NOW });
+    { lfx: writeLfx(events), ledger, artwork: writeArtwork(events), now: NOW, ...stillOpen });
   assert.deepEqual(result.outcomes, [{ issue: 12, id: ID_A, created: false, logo: 'uploaded' }]);
   assert.deepEqual(events.map((e) => e[0]), ['fetch', 'uploadLogo', 'ledger']);
 });
@@ -495,7 +498,7 @@ const URL_A = `https://mentorship.linuxfoundation.org/programs/${ID_A}`;
 const POSTED_AT = '2026-12-10T12:00:00Z';
 const run = (conclusion, n = 1) => ({ id: n, status: 'completed', conclusion, url: `https://github.com/o/r/actions/runs/${n}` });
 
-function recordGh({ comments = [[]], status = 'Exported', statusError = null, active = [0], runs = [] } = {}) {
+function recordGh({ comments = [[]], status = 'Exported', statusError = null, active = [0], runs = [], closed = [] } = {}) {
   const calls = [];
   let reads = 0;
   let checks = 0;
@@ -511,6 +514,7 @@ function recordGh({ comments = [[]], status = 'Exported', statusError = null, ac
     },
     async postComment({ number, body }) { calls.push(['postComment', number, body]); return { id: 1, createdAt: POSTED_AT }; },
     async workflowRunsSince({ workflow, since }) { calls.push(['workflowRunsSince', workflow, since]); return runs; },
+    async issueState({ number }) { calls.push(['issueState', number]); return closed.includes(number) ? 'closed' : 'open'; },
     async getIssue({ number }) { calls.push(['getIssue', number]); return { number, id: 100 + number, nodeId: `I_${number}` }; },
     async addToBoard({ contentId }) { calls.push(['addToBoard', contentId]); return { itemId: `PVTI_${contentId}` }; },
     async readStatus({ itemId }) {
@@ -650,6 +654,30 @@ test('recordProgram: a card with no status is left alone and says so', async () 
   const gh = recordGh({ comments: [[botRecord(ID_A)]], status: null });
   const r = await recordProgram(recordInputs({ gh }));
   assert.equal(r.card, 'left with no status');
+});
+
+// The plan's reads can be minutes old by the time a program's turn comes, so the
+// issue is read again right before anything is written for it.
+test('runCreate: an issue closed or no longer CNCF Approved since the plan gets nothing on LFX', async () => {
+  const events = [];
+  const ledger = loggingLedger(events);
+  const exists = { issue: 14, action: 'exists', id: ID_A, source: 'issue', problems: [], retryLogo: true,
+    logo: { path: 'projects/a/icon/color/a.png', format: 'png' } };
+  const plan = { problems: [], assessments: [toCreate(), toCreate({ issue: 13, payload: { name: 'Prog B' } }), exists,
+    toCreate({ issue: 15, payload: { name: 'Prog C' } })] };
+  const result = await runCreate(plan, { lfx: writeLfx(events), ledger, artwork: writeArtwork(events), now: NOW,
+    issueState: closedIssues(12, 14), issueApproved: unapproved(13) });
+  assert.deepEqual(result.outcomes.map((o) => [o.issue, o.skipped ?? o.logo]), [
+    [12, 'the issue was closed after the plan was made'],
+    [13, 'the issue lost CNCF Approved after the plan was made'],
+    [14, 'the issue was closed after the plan was made'],
+    [15, 'uploaded'],
+  ]);
+  assert.deepEqual(events.filter((e) => e[0] === 'createProgram'), [['createProgram', 'Prog C']]);
+  assert.deepEqual(ledger.lines.map((r) => r.issue), [15, 15, 15]);
+  assert.equal(renderCreateResult(result).split('\n')[0], '  #12 skipped: the issue was closed after the plan was made');
+  await assert.rejects(runCreate(plan, { lfx: writeLfx([]), ledger, artwork: writeArtwork([]), now: NOW, issueApproved: allApproved }), /issue state/);
+  await assert.rejects(runCreate(plan, { lfx: writeLfx([]), ledger, artwork: writeArtwork([]), now: NOW, issueState: allOpen }), /approval reader/);
 });
 
 // ── assessInvite: what `invite` would do for one program (reads only) ──
@@ -831,7 +859,7 @@ const m = (lfid, state = 'invite') => ({ name: lfid, email: `${lfid}@example.org
 function inviteRunDeps(events, { errors = {}, status = 'Posted to LFX', ...overrides } = {}) {
   const gh = recordGh({ status });
   const ledger = loggingLedger(events);
-  const deps = { lfx: invitingLfx(events, errors), ledger, gh, board: BOARD, sleep: noSleep, now: NOW, ...overrides };
+  const deps = { lfx: invitingLfx(events, errors), ledger, gh, board: BOARD, sleep: noSleep, now: NOW, ...stillOpen, ...overrides };
   return { deps, gh, ledger };
 }
 
@@ -933,6 +961,25 @@ test('renderInviteResult: per program, each invite and the card; where a run sto
   ].join('\n'));
 });
 
+test('runInvite: an issue closed or no longer CNCF Approved since the plan gets no invites and no card moves', async () => {
+  for (const [deps, why] of [
+    [{ issueState: closedIssues(12) }, 'the issue was closed after the plan was made'],
+    [{ issueApproved: unapproved(12) }, 'the issue lost CNCF Approved after the plan was made'],
+  ]) {
+    const events = [];
+    const { deps: d, gh, ledger } = inviteRunDeps(events, deps);
+    const result = await runInvite({ problems: [], assessments: [approved([m('ada')])] }, d);
+    assert.deepEqual(result.outcomes, [{ issue: 12, id: ID_A, invites: [], complete: false, card: 'left alone', skipped: why }]);
+    assert.deepEqual(events.filter((e) => e[0] === 'invite'), []);
+    assert.deepEqual(ledger.lines, []);
+    assert.equal(gh.calls.filter((c) => c[0] === 'setFields').length, 0);
+    assert.deepEqual(renderInviteResult(result).split('\n'), [`  #12 ${ID_A}`, `${' '.repeat(15)}skipped: ${why}`]);
+  }
+  const events = [];
+  const { deps } = inviteRunDeps(events, { issueApproved: undefined });
+  await assert.rejects(runInvite({ problems: [], assessments: [approved([m('ada')])] }, deps), /approval reader/);
+});
+
 // ── assessSync: where each card should be, from live LFX state ──
 test('assessSync: the target column follows LFX status and the mentors', async () => {
   const sync = async ({ program, roster, mentors, comments = [] }) => assessSync(inviteInputs({
@@ -1009,6 +1056,15 @@ test('runSync: a conflicting record or a missing bot record leaves the card alon
   const r2 = await runSync({ problems: [], assessments: [syncItem()] }, { env: PROD_SITE, gh: silent, board: BOARD, sleep: noSleep, waitTries: 2 });
   assert.equal(r2[0].record.recorded, 'posted, no bot record yet');
   assert.deepEqual(statuses(silent), []);
+});
+
+test('runSync: an issue closed since the plan gets no /lfx-url and no card move', async () => {
+  const gh = recordGh({ comments: [[]], status: 'Exported', closed: [12] });
+  const result = await runSync({ problems: [], assessments: [syncItem(), syncItem({ issue: 13, id: ID_B, target: 'Posted to LFX', action: 'not-approved' })] },
+    { env: DEV_NO_SITE, gh, board: BOARD, sleep: noSleep });
+  assert.deepEqual(result.map((r) => [r.issue, r.skipped ?? r.card]), [[12, 'the issue was closed after the plan was made'], [13, 'moved to Posted to LFX']]);
+  assert.deepEqual(gh.calls.filter((c) => c[1] === 12), [['issueState', 12]]);
+  assert.equal(renderSyncResult(result).split('\n')[0], '  #12 skipped: the issue was closed after the plan was made');
 });
 
 test('runSync: programs without an id, or unknown on LFX, are skipped', async () => {
@@ -1119,7 +1175,7 @@ test('runCreate: a create LFX refuses is recorded as refused (the run still stop
     const events = [];
     const ledger = loggingLedger(events);
     const result = await runCreate({ problems: [], assessments: [toCreate()] },
-      { lfx: writeLfx(events, { createError: error }), ledger, artwork: writeArtwork(events), now: NOW });
+      { lfx: writeLfx(events, { createError: error }), ledger, artwork: writeArtwork(events), now: NOW, ...stillOpen });
     assert.equal(result.stopped.issue, 12);
     assert.deepEqual(ledger.lines.map((r) => [r.type, r.issue]), lines, error.message);
   }

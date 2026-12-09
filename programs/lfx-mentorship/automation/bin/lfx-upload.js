@@ -147,7 +147,7 @@ async function main(argv) {
     if (plan.problems.length) return 1;
     let failed = plan.assessments.some((a) => ['blocked', 'name-taken', 'unresolved'].includes(a.action));
     if (opts.apply) {
-      const result = await upload.runCreate(plan, { lfx, ledger, artwork, now });
+      const result = await upload.runCreate(plan, { lfx, ledger, artwork, now, issueState, issueApproved });
       console.log(upload.renderCreateResult(result));
       if (result.stopped) return 1;
       if (gh) console.log(upload.renderRecordResult(await upload.runRecord({ plan, result, env, gh, board, sleep })));
@@ -162,7 +162,7 @@ async function main(argv) {
     console.log(upload.renderInvitePlan(plan, { env, apply: opts.apply }));
     if (plan.problems.length) return 1;
     if (!opts.apply) return 0;
-    const result = await upload.runInvite(plan, { lfx, ledger, gh, board, sleep, now });
+    const result = await upload.runInvite(plan, { lfx, ledger, gh, board, sleep, now, issueState, issueApproved });
     console.log(upload.renderInviteResult(result));
     return result.stopped || result.outcomes.some((o) => !o.complete) ? 1 : 0;
   }

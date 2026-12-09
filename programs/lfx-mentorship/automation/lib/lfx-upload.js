@@ -290,18 +290,35 @@ async function uploadLogo({ issue, id, logo, lfx, ledger, artwork, now }) {
   return 'uploaded';
 }
 
+// The plan's reads can be minutes old when a program's turn comes, so the issue
+// is read again right before anything is written for it. Returns why the program
+// is now skipped, or null to go ahead. issueApproved is null for sync, which
+// writes only to GitHub and never checked the label.
+async function lapsedSincePlan({ issue, issueState, issueApproved }) {
+  if (await issueState(issue) === 'closed') return 'the issue was closed after the plan was made';
+  if (issueApproved && !(await issueApproved(issue))) return 'the issue lost CNCF Approved after the plan was made';
+  return null;
+}
+
 // create --apply, LFX side. For each program planned for creation: an intent
 // line, the create, the id line the moment LFX returns it, then the logo.
-async function runCreate(plan, { lfx, ledger, artwork, now }) {
+async function runCreate(plan, { lfx, ledger, artwork, now, issueState, issueApproved }) {
+  requireIssueState(issueState);
+  requireIssueApproved(issueApproved);
   const outcomes = [];
   for (const a of plan.assessments) {
     const { issue } = a;
-    if (a.action === 'exists' && a.retryLogo) {
+    if (a.action !== 'create' && !(a.action === 'exists' && a.retryLogo)) continue;
+    const skipped = await lapsedSincePlan({ issue, issueState, issueApproved });
+    if (skipped) {
+      outcomes.push({ issue, skipped });
+      continue;
+    }
+    if (a.action === 'exists') {
       const logo = await uploadLogo({ issue, id: a.id, logo: a.logo, lfx, ledger, artwork, now });
       outcomes.push({ issue, id: a.id, created: false, logo });
       continue;
     }
-    if (a.action !== 'create') continue;
     ledger.append({ type: 'create-intent', issue, name: a.payload.name, at: now() });
     let id;
     try {
@@ -323,9 +340,10 @@ async function runCreate(plan, { lfx, ledger, artwork, now }) {
 // What a create --apply run wrote, as text.
 function renderCreateResult({ stopped, outcomes }) {
   const logoText = (logo) => (logo.startsWith('needs logo') ? logo : `logo ${logo}`);
-  const lines = outcomes.map((o) => (o.created
-    ? `  #${o.issue} created ${o.id}; ${logoText(o.logo)}`
-    : `  #${o.issue} logo retry on ${o.id}: ${o.logo}`));
+  const lines = outcomes.map((o) => {
+    if (o.skipped) return `  #${o.issue} skipped: ${o.skipped}`;
+    return o.created ? `  #${o.issue} created ${o.id}; ${logoText(o.logo)}` : `  #${o.issue} logo retry on ${o.id}: ${o.logo}`;
+  });
   if (stopped) {
     lines.push(`Stopped at #${stopped.issue}: ${stopped.error}`);
     lines.push(`LFX may or may not have created #${stopped.issue}; the next run checks the name before creating anything. `
@@ -695,11 +713,18 @@ const SETTLED = new Set(['member', 'invited']);
 // any other error stops the run with the intent line left, so the next run
 // treats that mentor as unclear instead of emailing them twice. The card moves
 // on to Mentors added once nothing is outstanding.
-async function runInvite(plan, { lfx, ledger, gh, board, sleep, now }) {
+async function runInvite(plan, { lfx, ledger, gh, board, sleep, now, issueState, issueApproved }) {
+  requireIssueState(issueState);
+  requireIssueApproved(issueApproved);
   const outcomes = [];
   for (const a of plan.assessments) {
     if (a.action !== 'invite') continue;
     const { issue, id } = a;
+    const skipped = await lapsedSincePlan({ issue, issueState, issueApproved });
+    if (skipped) {
+      outcomes.push({ issue, id, invites: [], complete: false, card: 'left alone', skipped });
+      continue;
+    }
     await updateCard({ issue, url: null, target: APPROVED, gh, board, sleep });
     const invites = [];
     for (const mentor of a.mentors.filter((x) => x.state === 'invite')) {
@@ -730,6 +755,10 @@ function renderInviteResult({ stopped, outcomes }) {
   const lines = [];
   for (const o of outcomes) {
     lines.push(`  #${o.issue} ${o.id}`);
+    if (o.skipped) {
+      lines.push(`${DETAIL}skipped: ${o.skipped}`);
+      continue;
+    }
     if (!o.invites.length) lines.push(`${DETAIL}nobody left to invite`);
     for (const i of o.invites) {
       lines.push(i.result === 'invited' ? `${DETAIL}invited ${i.lfid}` : `${DETAIL}${i.result} (${i.lfid})`);
@@ -790,6 +819,11 @@ async function runSync(plan, { env, gh, board, sleep, waitTries, waitMs, idleTri
   for (const a of plan.assessments) {
     if (!a.target) continue;
     const { issue, id } = a;
+    const skipped = await lapsedSincePlan({ issue, issueState: (number) => gh.issueState({ number }), issueApproved: null });
+    if (skipped) {
+      results.push({ issue, id, skipped });
+      continue;
+    }
     const rec = await recordProgram({ issue, id, env, gh, board, sleep, waitTries, waitMs, idleTries, idleMs });
     // Only an environment that can't record yet (no site URL) lets the card
     // follow LFX without a record; a conflict, even one found only now, never does.
@@ -825,7 +859,9 @@ function renderSyncPlan(plan, { env, apply }) {
 
 // What a sync --apply run did, as text.
 function renderSyncResult(results) {
-  return results.map((r) => `${renderRecordResult([r.record])}\n${DETAIL}card ${r.card}`).join('\n');
+  return results.map((r) => (r.skipped
+    ? `  #${r.issue} skipped: ${r.skipped}`
+    : `${renderRecordResult([r.record])}\n${DETAIL}card ${r.card}`)).join('\n');
 }
 
 // LFX's own confirmation of whose token this is (GET /me), on top of the local
