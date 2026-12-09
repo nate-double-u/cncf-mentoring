@@ -188,6 +188,18 @@ test('postComment: posts the body as one argument and returns the comment id and
   assert.deepEqual(exec.calls[0], ['api', 'repos/o/r/issues/12/comments', '-f', `body=${body}`]);
 });
 
+test('issueLabels: reads an issue\'s label names live', async () => {
+  const exec = fakeExec([JSON.stringify(['lfx mentorship', 'CNCF Approved'])]);
+  assert.deepEqual(await client(exec).issueLabels({ number: 12 }), ['lfx mentorship', 'CNCF Approved']);
+  assert.deepEqual(exec.calls[0], ['api', 'repos/o/r/issues/12', '--jq', '[.labels[].name]']);
+});
+
+test('issueLabels: an answer that is not a list of names is an error', async () => {
+  for (const bad of ['', 'null', '{}', '[1]']) {
+    await assert.rejects(client(fakeExec([bad])).issueLabels({ number: 12 }), /could not read the labels on #12/, bad);
+  }
+});
+
 test('issueState: reads whether an issue is open or closed', async () => {
   const exec = fakeExec(['closed\n']);
   assert.equal(await client(exec).issueState({ number: 12 }), 'closed');

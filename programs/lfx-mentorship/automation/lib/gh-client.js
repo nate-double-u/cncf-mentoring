@@ -116,6 +116,16 @@ function createGhClient({ repo, projectId, fields, exec }) {
       return runs.map((r) => ({ id: r.id, status: r.status, conclusion: r.conclusion, url: r.html_url }));
     },
 
+    // The issue's label names, read live (the LFX uploader checks CNCF Approved
+    // before writing to LFX). Anything but a list of names is an error.
+    async issueLabels({ number }) {
+      const out = await exec(['api', `repos/${repo}/issues/${number}`, '--jq', '[.labels[].name]']);
+      let names = null;
+      try { names = JSON.parse(out); } catch { /* unreadable: reported below */ }
+      if (!Array.isArray(names) || !names.every((n) => typeof n === 'string')) throw new Error(`gh: could not read the labels on #${number}.`);
+      return names;
+    },
+
     // 'open' or 'closed', read live (the LFX uploader checks it before writing to LFX).
     async issueState({ number }) {
       return (await exec(['api', `repos/${repo}/issues/${number}`, '--jq', '.state'])).trim();
