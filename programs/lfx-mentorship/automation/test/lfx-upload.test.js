@@ -541,16 +541,18 @@ test('recordProgram: a URL the repository would refuse is never posted', async (
 });
 
 test('recordProgram: posts /lfx-url, waits for the bot record, then the card and the LFX URL field', async () => {
-  const gh = recordGh({ comments: [[], [], [botRecord(ID_A)]] });
+  const gh = recordGh({ comments: [[], [], [], [botRecord(ID_A)]] });
   const sleeps = [];
   const r = await recordProgram(recordInputs({ gh, sleep: async (ms) => sleeps.push(ms) }));
   assert.deepEqual(r, { issue: 12, id: ID_A, url: URL_A, recorded: 'posted', card: 'moved to Posted to LFX', field: 'set' });
   assert.deepEqual(gh.calls, [
     ['listComments', 12],
     ['activeWorkflowRuns', 'lfx-proposal-approvals.yml'],
+    ['listComments', 12],
     ['postComment', 12, `/lfx-url ${URL_A}`],
     ['listComments', 12],
     ['listComments', 12],
+    ['activeWorkflowRuns', 'lfx-proposal-approvals.yml'],
     ['getIssue', 12],
     ['addToBoard', 'I_12'],
     ['readStatus', 'PVTI_I_12'],
@@ -563,16 +565,16 @@ test('recordProgram: posts /lfx-url, waits for the bot record, then the card and
 test('recordProgram: no bot record within the wait leaves the card alone and says to check the issue', async () => {
   const gh = recordGh({ comments: [[]] });
   const r = await recordProgram(recordInputs({ gh, waitTries: 3 }));
-  assert.deepEqual(r, { issue: 12, id: ID_A, url: URL_A, recorded: 'posted, no bot record yet',
+  assert.deepEqual(r, { issue: 12, id: ID_A, url: URL_A, recorded: 'posted, no bot record yet', reason: 'unconfirmed',
     note: 'Check #12: the /lfx-url workflow may have rejected the command or still be running.' });
-  assert.deepEqual(gh.calls.map((c) => c[0]), ['listComments', 'activeWorkflowRuns', 'postComment', 'listComments', 'listComments', 'listComments']);
+  assert.deepEqual(gh.calls.map((c) => c[0]), ['listComments', 'activeWorkflowRuns', 'listComments', 'postComment', 'listComments', 'listComments', 'listComments']);
 });
 
 test('recordProgram: an issue that already records this URL gets no new command', async () => {
   const gh = recordGh({ comments: [[botRecord(ID_A)]] });
   const r = await recordProgram(recordInputs({ gh }));
   assert.equal(r.recorded, 'already');
-  assert.deepEqual(gh.calls.map((c) => c[0]), ['listComments', 'getIssue', 'addToBoard', 'readStatus', 'setFields', 'setTextField']);
+  assert.deepEqual(gh.calls.map((c) => c[0]), ['listComments', 'activeWorkflowRuns', 'getIssue', 'addToBoard', 'readStatus', 'setFields', 'setTextField']);
 });
 
 test('recordProgram: an issue recording a different URL is reported and left alone', async () => {
@@ -973,7 +975,7 @@ const syncItem = (overrides = {}) => ({ issue: 12, action: 'invite', id: ID_A, r
 const statuses = (gh) => gh.calls.filter((c) => c[0] === 'setFields').map((c) => c[2]);
 
 test('runSync: records a missing URL, then moves the card on to its target', async () => {
-  const gh = recordGh({ comments: [[], [botRecord(ID_A)]], status: 'Exported' });
+  const gh = recordGh({ comments: [[], [], [botRecord(ID_A)]], status: 'Exported' });
   const result = await runSync({ problems: [], assessments: [syncItem()] }, { env: PROD_SITE, gh, board: BOARD, sleep: noSleep });
   assert.equal(result[0].record.recorded, 'posted');
   assert.equal(result[0].card, 'moved to LFX Approved');
@@ -1335,12 +1337,12 @@ test('renderInvitePlan and renderSyncPlan: a foreign recorded URL is shown and c
 // command is posted while an approvals run is queued or in progress.
 // LOCKED: regression for overwritten LFX URLs (overlapping /lfx-url runs rebuilt the URLs PR from stale snapshots; PR 260 review, 2026-12-08).
 test('recordProgram: waits until no /lfx-url workflow run is active before posting', async () => {
-  const gh = recordGh({ comments: [[], [botRecord(ID_A)]], active: [2, 1, 0] });
+  const gh = recordGh({ comments: [[], [], [botRecord(ID_A)]], active: [2, 1, 0] });
   const sleeps = [];
   const r = await recordProgram(recordInputs({ gh, sleep: async (ms) => sleeps.push(ms), idleTries: 5, idleMs: 7000 }));
   assert.equal(r.recorded, 'posted');
   const names = gh.calls.map((c) => c[0]);
-  assert.deepEqual(names.slice(0, 5), ['listComments', 'activeWorkflowRuns', 'activeWorkflowRuns', 'activeWorkflowRuns', 'postComment']);
+  assert.deepEqual(names.slice(0, 6), ['listComments', 'activeWorkflowRuns', 'activeWorkflowRuns', 'activeWorkflowRuns', 'listComments', 'postComment']);
   assert.deepEqual(sleeps.slice(0, 2), [7000, 7000]);
 });
 
@@ -1350,6 +1352,62 @@ test('recordProgram: a workflow still busy at the limit means nothing is posted'
   assert.deepEqual(r, { issue: 12, id: ID_A, url: URL_A, recorded: 'no', reason: 'busy',
     note: 'The /lfx-url workflow was still running after waiting; nothing was posted for #12. Run sync again later.' });
   assert.equal(gh.calls.filter((c) => c[0] === 'postComment').length, 0);
+});
+
+// Another run may record the issue while this one waits for the workflow, so the
+// record is read again right before posting.
+test('recordProgram: a record that appears during the idle wait is never posted over', async () => {
+  const same = recordGh({ comments: [[], [botRecord(ID_A)]], active: [1, 0] });
+  const r1 = await recordProgram(recordInputs({ gh: same, idleTries: 3 }));
+  assert.equal(r1.recorded, 'already');
+  assert.equal(same.calls.filter((c) => c[0] === 'postComment').length, 0);
+  const other = recordGh({ comments: [[], [botRecord(ID_B)]], active: [1, 0] });
+  const r2 = await recordProgram(recordInputs({ gh: other, idleTries: 3 }));
+  assert.deepEqual([r2.recorded, r2.reason], ['no', 'conflict']);
+  assert.deepEqual(other.calls.map((c) => c[0]), ['listComments', 'activeWorkflowRuns', 'activeWorkflowRuns', 'listComments']);
+});
+
+// The approvals workflow reads the card's status and then writes it, so the card
+// is moved only once the run this post started (and any other) has finished.
+test('recordProgram: the card moves only once the workflow is idle again after the record', async () => {
+  const gh = recordGh({ comments: [[], [], [botRecord(ID_A)]], active: [0, 1, 0] });
+  const r = await recordProgram(recordInputs({ gh, idleTries: 3 }));
+  assert.deepEqual([r.recorded, r.reason, r.card], ['posted', undefined, 'moved to Posted to LFX']);
+  const names = gh.calls.map((c) => c[0]);
+  assert.deepEqual(names.slice(names.indexOf('postComment')), ['postComment', 'listComments', 'activeWorkflowRuns', 'activeWorkflowRuns',
+    'getIssue', 'addToBoard', 'readStatus', 'setFields', 'setTextField']);
+  const busy = recordGh({ comments: [[], [], [botRecord(ID_A)]], active: [0, 1] });
+  const b = await recordProgram(recordInputs({ gh: busy, idleTries: 2 }));
+  assert.deepEqual(b, { issue: 12, id: ID_A, url: URL_A, recorded: 'posted', reason: 'busy',
+    card: 'left alone: the /lfx-url workflow is still running', field: 'not set',
+    note: 'The /lfx-url workflow was still running after the record for #12 appeared; the card was not moved. Run sync again later.' });
+  assert.equal(busy.calls.filter((c) => c[0] === 'getIssue').length, 0);
+});
+
+// LOCKED: regression for runaway /lfx-url posts (a command the workflow never confirmed did not stop the batch; PR 260 review, 2026-12-10).
+test('runRecord and runSync: a post the bot never confirms stops the batch', async () => {
+  const plan = { problems: [], assessments: [
+    { issue: 12, action: 'exists', id: ID_A, source: 'ledger' },
+    { issue: 13, action: 'exists', id: ID_B, source: 'ledger' },
+  ] };
+  const gh = recordGh({ comments: [[]] });
+  const records = await runRecord({ plan, result: { stopped: null, outcomes: [] }, env: PROD_SITE, gh, board: BOARD, sleep: noSleep, waitTries: 2 });
+  assert.deepEqual(records.map((r) => [r.issue, r.reason]), [[12, 'unconfirmed']]);
+  assert.equal(gh.calls.filter((c) => c[1] === 13).length, 0);
+  const sgh = recordGh({ comments: [[]], status: 'Exported' });
+  const result = await runSync({ problems: [], assessments: [syncItem(), syncItem({ issue: 13, id: ID_B })] },
+    { env: PROD_SITE, gh: sgh, board: BOARD, sleep: noSleep, waitTries: 2 });
+  assert.deepEqual(result.map((r) => [r.issue, r.record.reason]), [[12, 'unconfirmed']]);
+  assert.equal(sgh.calls.filter((c) => c[1] === 13).length, 0);
+  assert.deepEqual(statuses(sgh), []);
+});
+
+test('runSync: a workflow busy after the record leaves the card and stops the batch', async () => {
+  const gh = recordGh({ comments: [[], [], [botRecord(ID_A)]], active: [0, 1], status: 'Exported' });
+  const result = await runSync({ problems: [], assessments: [syncItem(), syncItem({ issue: 13, id: ID_B })] },
+    { env: PROD_SITE, gh, board: BOARD, sleep: noSleep, idleTries: 2 });
+  assert.deepEqual(result.map((r) => [r.issue, r.record.reason, r.card]), [[12, 'busy', 'left alone: the /lfx-url workflow is still running']]);
+  assert.deepEqual(statuses(gh), []);
 });
 
 test('runRecord: stops after a program the busy workflow kept from being recorded', async () => {

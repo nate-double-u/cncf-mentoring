@@ -359,7 +359,9 @@ const APPROVALS_WORKFLOW = 'lfx-proposal-approvals.yml';
 
 // Record outcomes after which the rest of a batch is not attempted. busy: the
 // workflow stayed busy, so the rest would only wait the same way.
-const STOPS_BATCH = new Set(['busy']);
+// unconfirmed: a posted command never produced its bot record, so something is
+// wrong with the workflow or the command; posting more would repeat it.
+const STOPS_BATCH = new Set(['busy', 'unconfirmed']);
 
 async function waitForIdleWorkflow({ gh, sleep, idleTries, idleMs }) {
   for (let i = 0; i < idleTries; i++) {
@@ -410,12 +412,23 @@ async function recordProgram({ issue, id, env, gh, board, sleep, waitTries = 10,
       return { issue, id, url, recorded: 'no', reason: 'busy',
         note: `The /lfx-url workflow was still running after waiting; nothing was posted for #${issue}. Run sync again later.` };
     }
-    await gh.postComment({ number: issue, body: `/lfx-url ${url}` });
-    if (!(await waitForRecord({ issue, id, env, gh, sleep, waitTries, waitMs }))) {
-      return { issue, id, url, recorded: 'posted, no bot record yet',
-        note: `Check #${issue}: the /lfx-url workflow may have rejected the command or still be running.` };
+    // Another run may have recorded the issue while this one waited.
+    const now = await readRecord({ issue, id, env, gh });
+    if (now.state === 'conflict') return conflictResult({ issue, id, url, recordedUrl: now.url });
+    if (now.state === 'none') {
+      await gh.postComment({ number: issue, body: `/lfx-url ${url}` });
+      if (!(await waitForRecord({ issue, id, env, gh, sleep, waitTries, waitMs }))) {
+        return { issue, id, url, recorded: 'posted, no bot record yet', reason: 'unconfirmed',
+          note: `Check #${issue}: the /lfx-url workflow may have rejected the command or still be running.` };
+      }
+      recorded = 'posted';
     }
-    recorded = 'posted';
+  }
+  // The workflow reads the card's status and then writes it, so the card is
+  // moved only once no run is active.
+  if (!(await waitForIdleWorkflow({ gh, sleep, idleTries, idleMs }))) {
+    return { issue, id, url, recorded, reason: 'busy', card: 'left alone: the /lfx-url workflow is still running', field: 'not set',
+      note: `The /lfx-url workflow was still running after the record for #${issue} appeared; the card was not moved. Run sync again later.` };
   }
   const card = await updateCard({ issue, url, target: POSTED, gh, board, sleep });
   return { issue, id, url, recorded, ...card };
@@ -742,10 +755,10 @@ async function runSync(plan, { env, gh, board, sleep, waitTries, waitMs, idleTri
     const rec = await recordProgram({ issue, id, env, gh, board, sleep, waitTries, waitMs, idleTries, idleMs });
     // Only an environment that can't record yet (no site URL) lets the card
     // follow LFX without a record; a conflict, even one found only now, never does.
-    const confirmed = rec.recorded === 'posted' || rec.recorded === 'already' || rec.reason === 'no-site';
+    const confirmed = rec.reason === 'no-site' || (!rec.reason && (rec.recorded === 'posted' || rec.recorded === 'already'));
     const card = confirmed
       ? (await updateCard({ issue, url: null, target: a.target, gh, board, sleep })).card
-      : "left alone: the issue's LFX URL is not confirmed";
+      : rec.card || "left alone: the issue's LFX URL is not confirmed";
     results.push({ issue, id, record: rec, card });
     if (STOPS_BATCH.has(rec.reason)) break;
   }
