@@ -11,6 +11,11 @@ on:
     paths:
       - 'programs/lfx-mentorship/automation/lib/**'
       - 'programs/lfx-mentorship/automation/test/**'
+      # Data files the guard tests read.
+      - 'programs/lfx-mentorship/automation/approvers.yml'
+      - 'programs/lfx-mentorship/automation/projects.yml'
+      - 'programs/lfx-mentorship/automation/artwork-overrides.yml'
+      - 'programs/lfx-mentorship/automation/board.json'
       - '.github/workflows/lfx-automation-tests.yml'
       - '.github/workflows/lfx-proposal-validate.yml'
       - '.github/workflows/lfx-proposal-approvals.yml'
@@ -23,6 +28,11 @@ on:
     paths:
       - 'programs/lfx-mentorship/automation/lib/**'
       - 'programs/lfx-mentorship/automation/test/**'
+      # Data files the guard tests read.
+      - 'programs/lfx-mentorship/automation/approvers.yml'
+      - 'programs/lfx-mentorship/automation/projects.yml'
+      - 'programs/lfx-mentorship/automation/artwork-overrides.yml'
+      - 'programs/lfx-mentorship/automation/board.json'
       - '.github/workflows/lfx-automation-tests.yml'
       - '.github/workflows/lfx-proposal-validate.yml'
       - '.github/workflows/lfx-proposal-approvals.yml'
