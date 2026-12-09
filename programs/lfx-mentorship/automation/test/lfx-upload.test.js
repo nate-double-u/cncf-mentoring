@@ -1204,6 +1204,26 @@ test('assessInvite: no match, two spellings, or an unreadable search is never se
   assert.equal((await state(() => null)).state, 'LF username lookup failed');
 });
 
+// A username search misses an account LFX has not stored locally when the case
+// differs (the auth lookup behind it is exact), so the export's email is searched
+// next. Its result counts only if it is the same username, ignoring case.
+test('assessInvite: a username the search misses is looked up by email; only the same username counts', async () => {
+  const byEmail = (found) => (q) => (q === 'ada@example.org' ? found : []);
+  const run = async (candidates, mentors = [mentor('ada')]) => {
+    const lfx = inviteLfx({ candidates });
+    const a = await assessInvite(inviteInputs({ record: record({ lfx_url: `https://mentorship.linuxfoundation.org/programs/${ID_A}`, mentors }), lfx }));
+    return { m: a.mentors[0], searches: lfx.calls.filter((c) => c[0] === 'mentorCandidates').map((c) => c[2]) };
+  };
+  const found = await run(byEmail(['Ada']));
+  assert.deepEqual([found.m.state, found.m.inviteLfid], ['invite', 'Ada']);
+  assert.deepEqual(found.searches, ['ada', 'ada@example.org']);
+  assert.equal((await run(byEmail(['someone-else']))).m.state, 'not found on LFX');
+  assert.equal((await run(byEmail(['Ada', 'ADA']))).m.state, 'ambiguous LF username');
+  assert.equal((await run((q) => (q === 'ada' ? [] : null))).m.state, 'LF username lookup failed');
+  const noEmail = await run(() => [], [{ ...mentor('ada'), email: '' }]);
+  assert.deepEqual([noEmail.m.state, noEmail.searches], ['not found on LFX', ['ada']]);
+});
+
 // LOCKED: regression for inviting the wrong LF user (a lowercased username sent to a case-sensitive API; lfx-mentorship#499, PR 260 review, 2026-12-08).
 test('runInvite: sends the LFX spelling; the ledger keeps the lowercased key', async () => {
   const events = [];

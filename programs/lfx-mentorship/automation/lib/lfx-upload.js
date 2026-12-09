@@ -461,7 +461,7 @@ async function assessInvite({ record, comments, ledger, allowLfid, lfx, env, res
     const lfid = typed.toLowerCase();
     const email = String(m.email || '').trim().toLowerCase();
     const mentor = { name: m.name, email: m.email, lfid, state: mentorState({ lfid, email, id, roster, ledger, allowLfid }) };
-    if (resolveSpelling && mentor.state === 'invite') Object.assign(mentor, await inviteSpelling({ lfx, id, typed, lfid }));
+    if (resolveSpelling && mentor.state === 'invite') Object.assign(mentor, await inviteSpelling({ lfx, id, typed, lfid, email }));
     mentors.push(mentor);
   }
   const assessment = { issue, action: 'invite', id, mentors };
@@ -477,15 +477,25 @@ async function assessInvite({ record, comments, ledger, allowLfid, lfx, env, res
 // endpoint matches it case-sensitively (lfx-mentorship#499: a wrong case is
 // refused, or can create a second user and invite that), so until that is fixed
 // the mentor is looked up first, as LFX Self Serve does, with the
-// mentor-candidates search (which matches regardless of case). Returns
-// { inviteLfid } or a { state } that keeps the mentor from being invited.
-async function inviteSpelling({ lfx, id, typed, lfid }) {
-  const found = await lfx.mentorCandidates(id, typed);
-  if (found === null) return { state: 'LF username lookup failed' };
-  const spellings = [...new Set(found.filter((c) => c.toLowerCase() === lfid))];
+// mentor-candidates search (which matches regardless of case). That search
+// misses an account LFX has not stored locally when the case differs, so the
+// export's email is searched next; either result counts only if it is the same
+// username ignoring case. Returns { inviteLfid } or a { state } that keeps the
+// mentor from being invited.
+async function inviteSpelling({ lfx, id, typed, lfid, email }) {
+  let spellings = await candidateSpellings({ lfx, id, query: typed, lfid });
+  if (spellings && spellings.length === 0 && email) spellings = await candidateSpellings({ lfx, id, query: email, lfid });
+  if (spellings === null) return { state: 'LF username lookup failed' };
   if (spellings.length === 0) return { state: 'not found on LFX' };
   if (spellings.length > 1) return { state: 'ambiguous LF username' };
   return { inviteLfid: spellings[0] };
+}
+
+// The distinct spellings of lfid that a mentor-candidates search finds, or null
+// when the search could not be read.
+async function candidateSpellings({ lfx, id, query, lfid }) {
+  const found = await lfx.mentorCandidates(id, query);
+  return found === null ? null : [...new Set(found.filter((c) => c.toLowerCase() === lfid))];
 }
 
 // A mentor's status on the LFX roster, as a mentor state. Only a mentor absent
