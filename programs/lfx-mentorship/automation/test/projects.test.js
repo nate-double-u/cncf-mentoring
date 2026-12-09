@@ -2,7 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { lookupProject } = require('../lib/projects');
+const { lookupProject, findProject } = require('../lib/projects');
 
 // Fixture modeled on real programs/lfx-mentorship/automation/projects.yml
 // entries: a .project adopter, a non-adopter, a paren-in-name project directly
@@ -88,4 +88,59 @@ test('lookupProject: returns null for an unknown project', () => {
 test('lookupProject: returns null for an empty or missing name', () => {
   assert.equal(lookupProject(YAML, ''), null);
   assert.equal(lookupProject(YAML, undefined), null);
+});
+
+// The uploader's view: the whole entry, homepage and logo included.
+const FULL_YAML = `# Auto-generated from cncf/landscape — DO NOT EDIT MANUALLY.
+- name: Open Policy Agent (OPA)
+  slug: openpolicyagent
+  maturity: graduated
+  homepage: https://www.openpolicyagent.org/
+  logo: https://raw.githubusercontent.com/cncf/landscape/master/hosted_logos/opa.svg
+  repo_url: https://github.com/open-policy-agent/opa
+  has_dot_project: true
+- name: Open Policy Containers
+  slug: openpolicycontainers
+  maturity: sandbox
+  homepage: https://openpolicycontainers.com
+  repo_url: https://github.com/open-policy-containers/opcr
+`;
+
+test('findProject: returns the whole projects.yml entry for the exact name', () => {
+  assert.deepEqual(findProject(FULL_YAML, 'Open Policy Agent (OPA)'), {
+    name: 'Open Policy Agent (OPA)',
+    slug: 'openpolicyagent',
+    maturity: 'graduated',
+    homepage: 'https://www.openpolicyagent.org/',
+    logo: 'https://raw.githubusercontent.com/cncf/landscape/master/hosted_logos/opa.svg',
+    repo_url: 'https://github.com/open-policy-agent/opa',
+    has_dot_project: true,
+  });
+});
+
+// LOCKED: regression for lfx-export.yml loading lib/projects.js without installing js-yaml (2026-12-04).
+test('lookupProject: works where js-yaml is not installed (the export workflow)', () => {
+  const { execFileSync } = require('node:child_process');
+  const script = `
+    const Module = require('node:module');
+    const resolve = Module._resolveFilename;
+    Module._resolveFilename = function (request, ...rest) {
+      if (request === 'js-yaml') throw Object.assign(new Error("Cannot find module 'js-yaml'"), { code: 'MODULE_NOT_FOUND' });
+      return resolve.call(this, request, ...rest);
+    };
+    const { lookupProject } = require(${JSON.stringify(require.resolve('../lib/projects'))});
+    process.stdout.write(lookupProject('- name: A\\n  slug: a\\n', 'A').slug);
+  `;
+  assert.equal(execFileSync(process.execPath, ['-e', script], { encoding: 'utf8' }), 'a');
+});
+
+test('findProject: null for a prefix, an unknown name, or an empty name', () => {
+  assert.equal(findProject(FULL_YAML, 'Open Policy'), null);
+  assert.equal(findProject(FULL_YAML, 'Nonexistent Project'), null);
+  assert.equal(findProject(FULL_YAML, ''), null);
+  assert.equal(findProject(FULL_YAML, undefined), null);
+});
+
+test('findProject: a projects.yml that is not a list is an error', () => {
+  assert.throws(() => findProject('name: A\n', 'A'), /projects\.yml is not a list of projects/);
 });

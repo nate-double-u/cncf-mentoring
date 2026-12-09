@@ -1,6 +1,9 @@
 'use strict';
 
-// gh-backed implementation of the populateTerm client interface. The only impure
+// gh-backed GitHub client for the local tools: the populateTerm client interface,
+// plus the card status, text field and issue comment calls the LFX uploader
+// uses (bin/lfx-upload.js). Comment bodies go through `-f` (a raw string, so a
+// leading '@' is never read as a file). The only impure
 // seam is `exec(argsArray) -> stdout string` (injected), so the unit tests assert
 // the exact `gh` calls with a fake, and the bin spawns the real `gh`. Arguments
 // are passed as an array (never a shell string), so issue titles and labels can
@@ -14,6 +17,10 @@ const SET_SELECT =
   'mutation($projectId:ID!,$itemId:ID!,$fieldId:ID!,$optionId:String!){updateProjectV2ItemFieldValue(input:{projectId:$projectId,itemId:$itemId,fieldId:$fieldId,value:{singleSelectOptionId:$optionId}}){projectV2Item{id}}}';
 const SET_DATE =
   'mutation($projectId:ID!,$itemId:ID!,$fieldId:ID!,$date:Date!){updateProjectV2ItemFieldValue(input:{projectId:$projectId,itemId:$itemId,fieldId:$fieldId,value:{date:$date}}){projectV2Item{id}}}';
+const SET_TEXT =
+  'mutation($projectId:ID!,$itemId:ID!,$fieldId:ID!,$text:String!){updateProjectV2ItemFieldValue(input:{projectId:$projectId,itemId:$itemId,fieldId:$fieldId,value:{text:$text}}){projectV2Item{id}}}';
+const READ_STATUS =
+  'query($itemId:ID!){node(id:$itemId){... on ProjectV2Item{fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}}}}';
 
 function createGhClient({ repo, projectId, fields, exec }) {
   // Run a GraphQL query with string variables (all our ids/dates are strings).
@@ -78,6 +85,75 @@ function createGhClient({ repo, projectId, fields, exec }) {
     async getSubIssues({ parentNumber }) {
       const subs = JSON.parse(await exec(['api', `repos/${repo}/issues/${parentNumber}/sub_issues`]));
       return subs.map((s) => s.id);
+    },
+
+    // How many runs of a workflow are queued or in progress (read-only). The LFX
+    // uploader waits for none before posting the next /lfx-url.
+    async activeWorkflowRuns({ workflow }) {
+      let total = 0;
+      for (const status of ['queued', 'in_progress']) {
+        const out = await exec(['api', `repos/${repo}/actions/workflows/${workflow}/runs?status=${status}&per_page=1`, '--jq', '.total_count']);
+        const text = String(out).trim();
+        const n = Number(text);
+        // An unreadable count must never read as "idle".
+        if (text === '' || !Number.isInteger(n) || n < 0) throw new Error(`gh: could not read how many ${workflow} runs are ${status.replace('_', ' ')}.`);
+        total += n;
+      }
+      return total;
+    },
+
+    // The runs of a workflow created at or after since (an ISO time from GitHub),
+    // with how each ended. One page only: more runs than that is an error, as is
+    // any answer that can't be read, so a run is never silently missed.
+    async workflowRunsSince({ workflow, since }) {
+      if (typeof since !== 'string' || !since) throw new Error(`gh: no time to list ${workflow} runs from.`);
+      const query = `created=${encodeURIComponent(`>=${since}`)}&per_page=100`;
+      const out = await exec(['api', `repos/${repo}/actions/workflows/${workflow}/runs?${query}`]);
+      let page = null;
+      try { page = JSON.parse(out); } catch { /* unreadable: reported below */ }
+      const runs = page && Array.isArray(page.workflow_runs) ? page.workflow_runs : null;
+      if (!runs || page.total_count !== runs.length) throw new Error(`gh: could not read the ${workflow} runs since ${since}.`);
+      return runs.map((r) => ({ id: r.id, status: r.status, conclusion: r.conclusion, url: r.html_url }));
+    },
+
+    // The issue's label names, read live (the LFX uploader checks CNCF Approved
+    // before writing to LFX). Anything but a list of names is an error.
+    async issueLabels({ number }) {
+      const out = await exec(['api', `repos/${repo}/issues/${number}`, '--jq', '[.labels[].name]']);
+      let names = null;
+      try { names = JSON.parse(out); } catch { /* unreadable: reported below */ }
+      if (!Array.isArray(names) || !names.every((n) => typeof n === 'string')) throw new Error(`gh: could not read the labels on #${number}.`);
+      return names;
+    },
+
+    // 'open' or 'closed', read live (the LFX uploader checks it before writing to LFX).
+    async issueState({ number }) {
+      return (await exec(['api', `repos/${repo}/issues/${number}`, '--jq', '.state'])).trim();
+    },
+
+    // The GraphQL data in the shape lib/board.js readStatusWithRetry reads.
+    async readStatus({ itemId }) {
+      return JSON.parse(await gql(READ_STATUS, { itemId })).data;
+    },
+
+    // Chronological, in the REST shape lib/lfx-url.js parseRecordedLfxUrl reads.
+    async listComments({ number }) {
+      const pages = JSON.parse(await exec(['api', '--paginate', '--slurp', `repos/${repo}/issues/${number}/comments?per_page=100`]));
+      return pages.flat().map((c) => ({
+        id: c.id,
+        user: c.user ? { login: c.user.login } : null,
+        body: c.body,
+        created_at: c.created_at,
+      }));
+    },
+
+    async postComment({ number, body }) {
+      const comment = JSON.parse(await exec(['api', `repos/${repo}/issues/${number}/comments`, '-f', `body=${body}`]));
+      return { id: comment.id, createdAt: comment.created_at };
+    },
+
+    async setTextField({ itemId, fieldId, text }) {
+      await gql(SET_TEXT, { projectId, itemId, fieldId, text });
     },
 
     async setFields({ itemId, status, start, due }) {

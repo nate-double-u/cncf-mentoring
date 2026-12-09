@@ -4,9 +4,12 @@
 //
 // Automation owns the proposal lifecycle only through "Exported". The
 // post-export columns are advanced by hand by the administrator, so they are
-// listed in ADMIN_OWNED and never overwritten by automation (except to reflect
-// a closed issue). Extracted from lfx-proposal-board-sync.yml (status cascade +
-// sync guard + status read retry) and lfx-export.yml (export guard).
+// listed in ADMIN_OWNED and never overwritten by the workflows (except to
+// reflect a closed issue). The one exception is the local LFX uploader, which
+// may advance a card forward through Posted to LFX, LFX Approved and Mentors
+// added (shouldUploaderAdvance). Extracted from lfx-proposal-board-sync.yml
+// (status cascade + sync guard + status read retry) and lfx-export.yml (export
+// guard).
 
 const ADMIN_OWNED = new Set([
   'Posted to LFX',
@@ -88,6 +91,21 @@ async function readStatusWithRetry(readFn, { attempts = 2, delayMs = 1000, sleep
   return { currentStatus, readFailed };
 }
 
+const UPLOADER_STAGES = ['Exported', 'Posted to LFX', 'LFX Approved', 'Mentors added'];
+
+// The LFX uploader's board moves (bin/lfx-upload.js). Forward only, and only
+// within the stages it is responsible for: a card advances when it sits in
+// Exported, Posted to LFX or LFX Approved and is behind the target. Cards in
+// any other column (before Exported, Mentors listed or later, Closed) are never
+// touched, so a manual drag is never pulled back, and a failed status read
+// never writes.
+function shouldUploaderAdvance(currentStatus, targetStatus, readFailed) {
+  if (readFailed) return false;
+  const from = UPLOADER_STAGES.indexOf(currentStatus);
+  const to = UPLOADER_STAGES.indexOf(targetStatus);
+  return from !== -1 && to > 0 && from < to;
+}
+
 module.exports = {
   ADMIN_OWNED,
   determineStatus,
@@ -95,4 +113,5 @@ module.exports = {
   shouldSkipSync,
   shouldSkipExport,
   readStatusWithRetry,
+  shouldUploaderAdvance,
 };

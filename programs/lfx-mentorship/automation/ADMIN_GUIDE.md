@@ -14,6 +14,7 @@ the [LFX Mentorship README](../README.md#how-to-propose-a-program).
 - [Reviewing and approving proposals](#reviewing-and-approving-proposals)
 - [Running the export](#running-the-export)
 - [After the export](#after-the-export)
+  - [Uploading to LFX with the uploader](#uploading-to-lfx-with-the-uploader)
 - [Managing configuration](#managing-configuration)
   - [terms.yml](#termsyml)
   - [approvers.yml](#approversyml)
@@ -79,6 +80,14 @@ scope (`gh auth refresh -s project,read:project`),
 `npm install --no-save --ignore-scripts js-yaml@4.3.0` in the automation
 directory. The day-to-day steps (approve, export, record URLs) run entirely on
 GitHub and need none of this.
+
+For the LFX uploader (see [Uploading to LFX with the
+uploader](#uploading-to-lfx-with-the-uploader)) you need the same `gh` and
+Node.js setup, with `marked` added to the one-time install
+(`npm install --no-save --ignore-scripts js-yaml@4.3.0 marked@18.4.0`), and the
+[`lfx` CLI](https://github.com/linuxfoundation/lfx-cli) logged in to the LFX
+environment you will use. `rsvg-convert` is only needed if a project's logo
+exists solely as an SVG.
 
 New proposals arrive as issues labeled `lfx mentorship` and `Proposal` and appear
 in the `Inbox` column of the
@@ -271,7 +280,10 @@ the existing branch if the previous PR wasn't merged).
    `Exported` and open. The URL must be a full LFX Mentorship program URL
    (`https://mentorship.linuxfoundation.org/programs/<id>`, or the legacy
    `https://mentorship.lfx.linuxfoundation.org/project/<id>`); anything else is
-   rejected, so the card only advances on a real program URL. A closed proposal
+   rejected, so the card only advances on a real program URL. Each repository
+   accepts only its own LFX environment's URLs (`PROGRAM_URL_PREFIXES` in
+   `lib/lfx-url.js`): `cncf/mentoring` the two production shapes above, the dev
+   fork only `https://mentorship.dev.lfx.dev/programs/<id>`. A closed proposal
    is rejected too (reopen it first) — a withdrawn program should not be posted.
    The term's export must already be **merged to `main`** (step 2): `/lfx-url`
    fills the merged files, so a command run while the export PR is still open is
@@ -299,6 +311,87 @@ the existing branch if the previous PR wasn't merged).
    hand as each step completes on the LFX platform (`LFX Approved` →
    `Mentors added` → `Mentors listed` → `Open for Applications` →
    `Applications Closed`)
+
+Steps 3 and 4 can instead be done with the uploader below, which creates the
+programs on LFX itself and posts each `/lfx-url` for you.
+
+### Uploading to LFX with the uploader
+
+`bin/lfx-upload.js` reads a term's merged `lfx-export.json` and does the LFX
+work in two phases, run separately, plus a GitHub-only catch-up:
+
+| Command | What it does |
+| --- | --- |
+| `create` | Creates each program on LFX (pending approval) and uploads its logo from [cncf/artwork](https://github.com/cncf/artwork), then posts `/lfx-url` on its issue, waits for the bot's record, and moves the card to `Posted to LFX`. |
+| `invite` | Only for programs LFX itself reports approved: moves the card to `LFX Approved`, invites each mentor by LF username, and moves the card to `Mentors added` once every mentor is invited. |
+| `sync` | GitHub only: posts any missing `/lfx-url` and moves cards forward to match LFX. |
+
+```bash
+cd programs/lfx-mentorship/automation
+node bin/lfx-upload.js create ../2027/01-Mar-May/lfx-export.json --env prod --as <your-lf-username>           # dry run
+node bin/lfx-upload.js create ../2027/01-Mar-May/lfx-export.json --env prod --as <your-lf-username> --apply   # do it
+```
+
+- **Dry run by default.** Without `--apply` nothing is written to LFX, the
+  issues, or the board; the plan is printed, including every mentor's name,
+  email and LF username so a wrong username can be caught by eye.
+- **`--env dev|prod` and `--as`.** The environment is proven from your LFX
+  token (issuer, audience and username must match `--as`), never from
+  `lfx auth status`, and requests go only to that environment's API. LFX itself
+  then confirms the account (`GET /me` must name `--as`) before any plan is
+  shown or anything is written. Every
+  issue in the export must belong to the environment's repository.
+  **Production writes are off** until they are switched on in
+  `lib/lfx-routes.js`; until then `--env prod --apply` is refused.
+- **Run one program first.** Before every full `--apply` run, run the same
+  command with `--only <one issue>` and check that program on LFX. The LFX
+  routes carry no stability guarantee, so a single program shows a breaking
+  change before it touches the whole term.
+- **`--only 12,13`** limits a run to those issues. **`--no-github`** does the
+  LFX side only: nothing is written to GitHub, but the issues are still read
+  (their state and `/lfx-url` records). **`--allow-lfid a,b`** limits who `invite` may invite; it is
+  required outside production, so dev never invites real mentors.
+- **Re-runs are safe.** A program already recorded on its issue, in the export,
+  or in the run ledger is never created again, and a name already taken on LFX
+  is never created (record it with `/lfx-url` instead). The ledger
+  (`.runs/lfx-upload-<env>-<year>-t<N>.jsonl`, gitignored) notes each create
+  and invite before it is sent, so an interrupted run is reported rather than
+  repeated; an invite whose outcome is unknown is never retried, so no mentor
+  is emailed twice. The program's LFX roster is read again right before each
+  invite, and a mentor already on it is not invited.
+- **Only open, CNCF Approved proposals.** The export keeps a program after its
+  issue is closed or loses `CNCF Approved` (a material edit removes it), so
+  `create` and `invite` read each issue live, at planning and again right
+  before its writes, and skip any that is closed or not CNCF Approved. `sync`
+  skips closed issues.
+- **One `--apply` run at a time** per environment and term. A run takes the
+  lock `.runs/lfx-upload-<env>-<year>-t<N>.lock` and removes it when it ends;
+  a second run is refused while it exists. If a run was killed and left it
+  behind, delete the file and run again.
+- **Problems skip a program, never guess.** An unknown LFX project, missing
+  term dates, a name over the LFX limit and the like are listed, and the rest
+  proceed; the command exits non-zero if anything was skipped. A missing logo
+  doesn't block creation; the program is listed under "needs logo" and the next
+  run retries it.
+- **Logos** come from `projects/<dir>/icon/color/` in cncf/artwork at a pinned
+  commit; exceptions live in [`artwork-overrides.yml`](artwork-overrides.yml).
+- **Prerequisite wording.** The LFX wording for the standard toggles
+  (`TOGGLE_COPY`) and whether LFC102 is required (`LFC102_REQUIRED`) are set in
+  `lib/prerequisites.js`; until they are, programs that need them are listed as
+  blocked.
+- **Board.** Cards only ever move forward, and only from `Exported`,
+  `Posted to LFX` or `LFX Approved`; a card you moved by hand is never pulled
+  back. The `LFX URL` text field is filled when the board has one. Your `gh`
+  login must be a global approver, as for `/lfx-url`.
+- **One `/lfx-url` at a time.** Each command's workflow run rebuilds the
+  term's URLs PR, so the uploader posts the next command only once no
+  approvals run is queued or running, and only if the issue still has no
+  record. It moves the card only once the workflow is idle again and every run
+  since its comment succeeded. It stops the batch and says so when the
+  workflow stays busy for about ten minutes (run `sync` again later), when the
+  bot never records the URL, or when one of those runs failed (check the run,
+  then post `/lfx-url` on that issue again). A record already on an issue
+  before the run is not re-checked.
 
 ---
 
@@ -405,8 +498,9 @@ issue labels to Project v2 board status columns:
 
 The `Exported` → `Posted to LFX` move is automated: comment `/lfx-url <url>`
 on an exported issue (see [After the export](#after-the-export)) and the bot
-advances the card. Everything after `Posted to LFX` is **yours to move by
-hand**. As you work with the LFX platform team, drag each card through the
+advances the card. If you use the [uploader](#uploading-to-lfx-with-the-uploader),
+it also moves cards forward to `LFX Approved` and `Mentors added`, forward only.
+Everything else after `Posted to LFX` is **yours to move by hand**. As you work with the LFX platform team, drag each card through the
 remaining columns:
 
 `LFX Approved` → `Mentors added` → `Mentors listed` →
@@ -492,8 +586,8 @@ The board each repo syncs to is configured in
 ```json
 {
   "environments": {
-    "nate-double-u/mentoring": { "projectId": "PVT_..." },
-    "cncf/mentoring":          { "projectId": "PVT_..." }
+    "nate-double-u/cncf-mentoring": { "projectId": "PVT_..." },
+    "cncf/mentoring":               { "projectId": "PVT_..." }
   }
 }
 ```

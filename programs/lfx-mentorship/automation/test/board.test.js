@@ -4,6 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const {
   determineStatus, resolveBoardStatus, shouldSkipSync, shouldSkipExport, readStatusWithRetry,
+  shouldUploaderAdvance,
 } = require('../lib/board');
 
 test('determineStatus: empty labels map to Inbox', () => {
@@ -139,4 +140,34 @@ test('readStatusWithRetry: onError is called once per failed attempt', async () 
   });
   assert.deepEqual(r, { currentStatus: null, readFailed: true });
   assert.deepEqual(seen, [[1, 'boom'], [2, 'boom']]);
+});
+
+test('shouldUploaderAdvance: an Exported card advances to Posted to LFX', () => {
+  assert.equal(shouldUploaderAdvance('Exported', 'Posted to LFX', false), true);
+});
+
+test('shouldUploaderAdvance: forward only, through Exported, Posted to LFX, LFX Approved and Mentors added', () => {
+  assert.equal(shouldUploaderAdvance('Exported', 'Mentors added', false), true);
+  assert.equal(shouldUploaderAdvance('Posted to LFX', 'LFX Approved', false), true);
+  assert.equal(shouldUploaderAdvance('LFX Approved', 'Mentors added', false), true);
+  // Already there, or past it: no write (a manual drag is never pulled back).
+  assert.equal(shouldUploaderAdvance('Posted to LFX', 'Posted to LFX', false), false);
+  assert.equal(shouldUploaderAdvance('LFX Approved', 'Posted to LFX', false), false);
+  assert.equal(shouldUploaderAdvance('Mentors added', 'LFX Approved', false), false);
+});
+
+test('shouldUploaderAdvance: never touches a card outside its stages, nor targets one', () => {
+  for (const current of [null, 'Inbox', 'CNCF Approved', 'Mentors listed', 'Open for Applications', 'Applications Closed', 'Closed']) {
+    for (const target of ['Posted to LFX', 'LFX Approved', 'Mentors added']) {
+      assert.equal(shouldUploaderAdvance(current, target, false), false, `${current} -> ${target}`);
+    }
+  }
+  for (const target of ['Exported', 'Mentors listed', 'Closed', 'Inbox']) {
+    assert.equal(shouldUploaderAdvance('Exported', target, false), false, target);
+  }
+});
+
+test('shouldUploaderAdvance: a failed status read never writes', () => {
+  assert.equal(shouldUploaderAdvance('Exported', 'Posted to LFX', true), false);
+  assert.equal(shouldUploaderAdvance(null, 'Mentors added', true), false);
 });

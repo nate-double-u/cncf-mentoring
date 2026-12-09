@@ -44,4 +44,12 @@ function requireFields(fields, { statusOption = 'Todo' } = {}) {
   return fields;
 }
 
-module.exports = { parseBoardFields, requireFields, FIELD_NAMES: { STATUS, START, DUE } };
+// The id of the board's text field with this name, or null when the board has
+// none (callers skip the write). The fields query must ask for `dataType`.
+function textFieldId(projectNode, name) {
+  const nodes = (projectNode && projectNode.fields && projectNode.fields.nodes) || [];
+  const field = nodes.find((n) => n && n.name === name && n.dataType === 'TEXT');
+  return field ? field.id : null;
+}
+
+module.exports = { parseBoardFields, requireFields, textFieldId, FIELD_NAMES: { STATUS, START, DUE } };

@@ -11,6 +11,11 @@ on:
     paths:
       - 'programs/lfx-mentorship/automation/lib/**'
       - 'programs/lfx-mentorship/automation/test/**'
+      # Data files the guard tests read.
+      - 'programs/lfx-mentorship/automation/approvers.yml'
+      - 'programs/lfx-mentorship/automation/projects.yml'
+      - 'programs/lfx-mentorship/automation/artwork-overrides.yml'
+      - 'programs/lfx-mentorship/automation/board.json'
       - '.github/workflows/lfx-automation-tests.yml'
       - '.github/workflows/lfx-proposal-validate.yml'
       - '.github/workflows/lfx-proposal-approvals.yml'
@@ -23,6 +28,11 @@ on:
     paths:
       - 'programs/lfx-mentorship/automation/lib/**'
       - 'programs/lfx-mentorship/automation/test/**'
+      # Data files the guard tests read.
+      - 'programs/lfx-mentorship/automation/approvers.yml'
+      - 'programs/lfx-mentorship/automation/projects.yml'
+      - 'programs/lfx-mentorship/automation/artwork-overrides.yml'
+      - 'programs/lfx-mentorship/automation/board.json'
       - '.github/workflows/lfx-automation-tests.yml'
       - '.github/workflows/lfx-proposal-validate.yml'
       - '.github/workflows/lfx-proposal-approvals.yml'
@@ -47,10 +57,11 @@ jobs:
           node-version: '20'
 
       - name: Install test dependencies
-        # lib/maintainers.js parses maintainers.yaml with js-yaml.
-        # --ignore-scripts blocks dependency lifecycle scripts (js-yaml needs none).
+        # lib/maintainers.js parses maintainers.yaml with js-yaml; lib/markdown-html.js
+        # converts proposal descriptions with marked.
+        # --ignore-scripts blocks dependency lifecycle scripts (neither needs any).
         working-directory: programs/lfx-mentorship/automation
-        run: npm install --no-save --ignore-scripts js-yaml@4.3.0
+        run: npm install --no-save --ignore-scripts js-yaml@4.3.0 marked@18.4.0
 
       - name: Run automation unit tests
         working-directory: programs/lfx-mentorship/automation

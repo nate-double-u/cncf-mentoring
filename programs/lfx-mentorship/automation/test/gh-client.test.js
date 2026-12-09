@@ -145,3 +145,99 @@ test('listIssues: queries open issues with every label and maps them, skipping P
   ]);
   assert.deepEqual(found, [{ number: 42, title: 'Approve stipends', nodeId: 'N42' }]);
 });
+
+test('readStatus: reads the card Status in the shape readStatusWithRetry expects', async () => {
+  const exec = fakeExec([JSON.stringify({ data: { node: { fieldValueByName: { name: 'Exported' } } } })]);
+  assert.deepEqual(await client(exec).readStatus({ itemId: 'PVTI_1' }), { node: { fieldValueByName: { name: 'Exported' } } });
+  const [args] = exec.calls;
+  assert.deepEqual(args.slice(0, 2), ['api', 'graphql']);
+  assert.match(args[3], /fieldValueByName\(name:"Status"\)\{\.\.\. on ProjectV2ItemFieldSingleSelectValue\{name\}\}/);
+  assert.deepEqual(args.slice(4), ['-f', 'itemId=PVTI_1']);
+});
+
+test('setTextField: writes a text value to the given field on the card', async () => {
+  const exec = fakeExec();
+  await client(exec).setTextField({ itemId: 'PVTI_1', fieldId: 'F_lfx', text: 'https://example.org/p' });
+  const [args] = exec.calls;
+  assert.match(args[3], /updateProjectV2ItemFieldValue\(input:\{projectId:\$projectId,itemId:\$itemId,fieldId:\$fieldId,value:\{text:\$text\}\}\)/);
+  assert.deepEqual(args.slice(4), ['-f', 'projectId=PVT_1', '-f', 'itemId=PVTI_1', '-f', 'fieldId=F_lfx', '-f', 'text=https://example.org/p']);
+});
+
+test('listComments: every page of an issue\'s comments, in the REST shape', async () => {
+  const pages = [
+    [{ id: 1, user: { login: 'a' }, body: 'one', created_at: 't1', extra: 'x' }],
+    [{ id: 2, user: { login: 'github-actions[bot]' }, body: 'two', created_at: 't2' }],
+  ];
+  const exec = fakeExec([JSON.stringify(pages)]);
+  assert.deepEqual(await client(exec).listComments({ number: 12 }), [
+    { id: 1, user: { login: 'a' }, body: 'one', created_at: 't1' },
+    { id: 2, user: { login: 'github-actions[bot]' }, body: 'two', created_at: 't2' },
+  ]);
+  assert.deepEqual(exec.calls[0], ['api', '--paginate', '--slurp', 'repos/o/r/issues/12/comments?per_page=100']);
+});
+
+test('listComments: a comment without a user (a deleted account) is kept with user null', async () => {
+  const exec = fakeExec([JSON.stringify([[{ id: 3, user: null, body: 'orphan', created_at: 't3' }]])]);
+  assert.deepEqual(await client(exec).listComments({ number: 12 }), [{ id: 3, user: null, body: 'orphan', created_at: 't3' }]);
+});
+
+test('postComment: posts the body as one argument and returns the comment id and GitHub\'s time for it', async () => {
+  const exec = fakeExec([JSON.stringify({ id: 99, body: 'x', created_at: '2026-12-10T12:00:00Z' })]);
+  const body = '/lfx-url https://example.org/p; $(rm -rf /) `x`';
+  assert.deepEqual(await client(exec).postComment({ number: 12, body }), { id: 99, createdAt: '2026-12-10T12:00:00Z' });
+  assert.deepEqual(exec.calls[0], ['api', 'repos/o/r/issues/12/comments', '-f', `body=${body}`]);
+});
+
+test('issueLabels: reads an issue\'s label names live', async () => {
+  const exec = fakeExec([JSON.stringify(['lfx mentorship', 'CNCF Approved'])]);
+  assert.deepEqual(await client(exec).issueLabels({ number: 12 }), ['lfx mentorship', 'CNCF Approved']);
+  assert.deepEqual(exec.calls[0], ['api', 'repos/o/r/issues/12', '--jq', '[.labels[].name]']);
+});
+
+test('issueLabels: an answer that is not a list of names is an error', async () => {
+  for (const bad of ['', 'null', '{}', '[1]']) {
+    await assert.rejects(client(fakeExec([bad])).issueLabels({ number: 12 }), /could not read the labels on #12/, bad);
+  }
+});
+
+test('issueState: reads whether an issue is open or closed', async () => {
+  const exec = fakeExec(['closed\n']);
+  assert.equal(await client(exec).issueState({ number: 12 }), 'closed');
+  assert.deepEqual(exec.calls[0], ['api', 'repos/o/r/issues/12', '--jq', '.state']);
+});
+
+test('activeWorkflowRuns: counts a workflow\'s queued and in-progress runs', async () => {
+  const exec = fakeExec(['1\n', '2\n']);
+  assert.equal(await client(exec).activeWorkflowRuns({ workflow: 'lfx-proposal-approvals.yml' }), 3);
+  assert.deepEqual(exec.calls, [
+    ['api', 'repos/o/r/actions/workflows/lfx-proposal-approvals.yml/runs?status=queued&per_page=1', '--jq', '.total_count'],
+    ['api', 'repos/o/r/actions/workflows/lfx-proposal-approvals.yml/runs?status=in_progress&per_page=1', '--jq', '.total_count'],
+  ]);
+});
+
+// The runs a workflow started at or after a time (GitHub's clock), to check how
+// the runs an /lfx-url post triggered ended.
+test('workflowRunsSince: lists the runs created since a time, with how each ended', async () => {
+  const runs = [
+    { id: 1, status: 'completed', conclusion: 'success', html_url: 'https://github.com/o/r/actions/runs/1', extra: 'x' },
+    { id: 2, status: 'completed', conclusion: 'failure', html_url: 'https://github.com/o/r/actions/runs/2' },
+  ];
+  const exec = fakeExec([JSON.stringify({ total_count: 2, workflow_runs: runs })]);
+  assert.deepEqual(await client(exec).workflowRunsSince({ workflow: 'lfx-proposal-approvals.yml', since: '2026-12-10T12:00:00Z' }), [
+    { id: 1, status: 'completed', conclusion: 'success', url: 'https://github.com/o/r/actions/runs/1' },
+    { id: 2, status: 'completed', conclusion: 'failure', url: 'https://github.com/o/r/actions/runs/2' },
+  ]);
+  assert.deepEqual(exec.calls, [['api', 'repos/o/r/actions/workflows/lfx-proposal-approvals.yml/runs?created=%3E%3D2026-12-10T12%3A00%3A00Z&per_page=100']]);
+});
+
+// Every failure to read the runs must surface: a missed run would hide a failed rebuild.
+test('workflowRunsSince: no time, an unreadable answer, or more runs than one page is an error', async () => {
+  await assert.rejects(client(fakeExec()).workflowRunsSince({ workflow: 'w.yml', since: undefined }), /no time to list w\.yml runs from/);
+  await assert.rejects(client(fakeExec(['{}'])).workflowRunsSince({ workflow: 'w.yml', since: 'T' }), /could not read the w\.yml runs/);
+  const many = JSON.stringify({ total_count: 101, workflow_runs: [] });
+  await assert.rejects(client(fakeExec([many])).workflowRunsSince({ workflow: 'w.yml', since: 'T' }), /could not read the w\.yml runs/);
+});
+
+test('activeWorkflowRuns: a count that cannot be read is an error, never "idle"', async () => {
+  await assert.rejects(client(fakeExec(['\n'])).activeWorkflowRuns({ workflow: 'w.yml' }), /could not read how many w\.yml runs are queued/);
+});

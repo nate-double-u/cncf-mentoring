@@ -103,4 +103,4 @@ function gateLabelChanges({ pass, maintainerApproved, mentorsConfirmed, material
   return { add, remove };
 }
 
-module.exports = { gateLabelChanges };
+module.exports = { gateLabelChanges, CNCF_APPROVED };

@@ -15,7 +15,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFile } = require('node:child_process');
+const { runCommand } = require('../lib/exec');
 const { validateConfig, parseConfig } = require('../lib/config');
 const { termIdentity } = require('../lib/term');
 const { assertTeardownAllowed } = require('../lib/teardown');
@@ -43,14 +43,7 @@ function loadConfig(configPath) {
   return parseConfig(fs.readFileSync(abs, 'utf8'), path.extname(abs));
 }
 
-function ghExec(args) {
-  return new Promise((resolve, reject) => {
-    execFile('gh', args, { maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
-      if (err) reject(new Error(`gh ${args.join(' ')}\n${stderr || err.message}`));
-      else resolve(stdout);
-    });
-  });
-}
+const ghExec = (args) => runCommand('gh', args);
 
 async function main(argv) {
   const opts = parseArgs(argv);
