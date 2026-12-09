@@ -511,7 +511,9 @@ function mentorState({ lfid, email, id, roster, ledger, allowLfid }) {
     return Object.hasOwn(ROSTER_STATES, status) ? ROSTER_STATES[status] : `unknown roster status: ${status}`;
   }
   const lines = (ledger || []).filter((r) => sameId(r.id, id) && r.lfid === lfid);
-  if (lines.some((r) => r.type === 'invited')) return 'invited';
+  // The roster is complete, so a recorded invite missing from it was lost on
+  // LFX or reached another account: held for a person, never sent again.
+  if (lines.some((r) => r.type === 'invited')) return 'invited, not on roster';
   // Each intent is settled by a rejection (no email went out); one left over
   // means an invite may have been sent.
   const intents = lines.filter((r) => r.type === 'invite-intent').length;
@@ -570,7 +572,9 @@ function renderInvitePlan(plan, { env, apply }) {
       const width = Math.max(...a.mentors.map((m) => m.lfid.length));
       for (const m of a.mentors) {
         if (m.state === 'invite') count.invites += 1;
-        let note = m.state === 'unclear' ? `  (an earlier run may have invited ${m.lfid}; check LFX, never retried here)` : '';
+        let note = '';
+        if (m.state === 'unclear') note = `  (an earlier run may have invited ${m.lfid}; check LFX, never retried here)`;
+        if (m.state === 'invited, not on roster') note = `  (the ledger says ${m.lfid} was invited, but LFX does not list them; check LFX, never retried here)`;
         if (m.inviteLfid && m.inviteLfid !== m.lfid) note = `  (sent as ${m.inviteLfid})`;
         lines.push(`${DETAIL}${m.state.padEnd(9)} ${m.lfid.padEnd(width)}  ${m.name} <${m.email}>${note}`);
       }

@@ -694,7 +694,7 @@ test('assessInvite: each mentor of an approved program gets a state', async () =
   assert.deepEqual(a.mentors.map((m) => [m.lfid, m.state]), [
     ['ada', 'invite'],
     ['bob', 'member'],
-    ['carol', 'invited'],
+    ['carol', 'invited, not on roster'],
     ['dan', 'unclear'],
     ['not valid', 'invalid lfid'],
     ['', 'invalid lfid'],
@@ -1050,7 +1050,7 @@ test('an uppercase program id still matches its ledger lines (logo retry, invite
   assert.equal(a.retryLogo, true);
   const ledger = [{ type: 'invite-intent', issue: 12, id: HEX.toUpperCase(), lfid: 'ada' }, { type: 'invited', issue: 12, id: HEX.toUpperCase(), lfid: 'ada' }];
   const inv = await assessInvite(inviteInputs({ ledger, record: { ...record({ mentors: [mentor('ada')] }), lfx_url: `https://mentorship.linuxfoundation.org/programs/${HEX}` } }));
-  assert.equal(inv.mentors[0].state, 'invited');
+  assert.equal(inv.mentors[0].state, 'invited, not on roster');
 });
 
 // Every URL recorded before October 2026 is on the legacy site. Same program id,
@@ -1232,8 +1232,23 @@ test('assessInvite: the allow-list applies only to mentors who still need an inv
   const a = await assessInvite(inviteInputs({ record: { ...record({ mentors }), lfx_url: `https://mentorship.linuxfoundation.org/programs/${ID_A}` },
     ledger, allowLfid: ['ada'], lfx: inviteLfx({ roster: { bob: 'approved' } }) }));
   assert.deepEqual(a.mentors.map((x) => [x.lfid, x.state]), [
-    ['ada', 'invite'], ['bob', 'member'], ['carol', 'invited'], ['dan', 'not on --allow-lfid'],
+    ['ada', 'invite'], ['bob', 'member'], ['carol', 'invited, not on roster'], ['dan', 'not on --allow-lfid'],
   ]);
+});
+
+// The roster is complete, so an invite the ledger records should be on it. If it
+// is not, LFX has lost it or it reached another account: the mentor is held for a
+// person to check, never invited again, and never counted as on the program.
+test('assessInvite: a ledger invite missing from the complete roster is held, never re-invited', async () => {
+  const ledger = [{ type: 'invite-intent', issue: 12, id: ID_A, lfid: 'ada' }, { type: 'invited', issue: 12, id: ID_A, lfid: 'ada' }];
+  const lfx = inviteLfx({ roster: { bob: 'approved' } });
+  const a = await assessInvite(inviteInputs({ ledger, lfx }));
+  assert.equal(a.mentors[0].state, 'invited, not on roster');
+  assert.deepEqual(lfx.calls, [['getProgram', ID_A], ['roster', ID_A]]);
+  const sync = await assessSync(inviteInputs({ ledger, lfx: inviteLfx({ roster: { bob: 'approved' } }) }));
+  assert.equal(sync.target, 'LFX Approved');
+  const lines = renderInvitePlan({ problems: [], assessments: [a] }, { env: DEV, apply: false }).split('\n');
+  assert.match(lines[2], /invited, not on roster ada .*\(the ledger says ada was invited, but LFX does not list them; check LFX, never retried here\)$/);
 });
 
 test('assessInvite: a mentor already on the roster by email (an email-only invite) is not invited again', async () => {
