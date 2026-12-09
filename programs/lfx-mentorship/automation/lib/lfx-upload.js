@@ -357,6 +357,10 @@ function namesProgram(recordedUrl, id, env) {
 // the workflow is idle, false if it is still busy after the last try.
 const APPROVALS_WORKFLOW = 'lfx-proposal-approvals.yml';
 
+// Record outcomes after which the rest of a batch is not attempted. busy: the
+// workflow stayed busy, so the rest would only wait the same way.
+const STOPS_BATCH = new Set(['busy']);
+
 async function waitForIdleWorkflow({ gh, sleep, idleTries, idleMs }) {
   for (let i = 0; i < idleTries; i++) {
     if (await gh.activeWorkflowRuns({ workflow: APPROVALS_WORKFLOW }) === 0) return true;
@@ -375,6 +379,18 @@ async function waitForRecord({ issue, id, env, gh, sleep, waitTries, waitMs }) {
   return false;
 }
 
+// The issue's current /lfx-url record: none, this program ('same'), or another
+// program ('conflict'), with the recorded URL.
+async function readRecord({ issue, id, env, gh }) {
+  const url = parseRecordedLfxUrl(await gh.listComments({ number: issue }));
+  if (!url) return { state: 'none' };
+  return { state: namesProgram(url, id, env) ? 'same' : 'conflict', url };
+}
+
+function conflictResult({ issue, id, url, recordedUrl }) {
+  return { issue, id, url, recorded: 'no', reason: 'conflict', note: `#${issue} already records a different LFX URL (${recordedUrl}); not changing it.` };
+}
+
 // Record one program on its proposal issue through the existing /lfx-url
 // command, then update its card. The bot's comment is the record: this posts
 // the command and waits for the bot, never writes the record itself.
@@ -386,12 +402,10 @@ async function recordProgram({ issue, id, env, gh, board, sleep, waitTries = 10,
   if (!isProgramUrl(programUrlPrefixes(env.repo), url)) {
     return { issue, id, recorded: 'no', reason: 'not-accepted', note: `${env.repo} does not accept ${url} (PROGRAM_URL_PREFIXES in lib/lfx-url.js).` };
   }
-  const existing = parseRecordedLfxUrl(await gh.listComments({ number: issue }));
-  if (existing && !namesProgram(existing, id, env)) {
-    return { issue, id, url, recorded: 'no', reason: 'conflict', note: `#${issue} already records a different LFX URL (${existing}); not changing it.` };
-  }
+  const onIssue = await readRecord({ issue, id, env, gh });
+  if (onIssue.state === 'conflict') return conflictResult({ issue, id, url, recordedUrl: onIssue.url });
   let recorded = 'already';
-  if (!existing) {
+  if (onIssue.state === 'none') {
     if (!(await waitForIdleWorkflow({ gh, sleep, idleTries, idleMs }))) {
       return { issue, id, url, recorded: 'no', reason: 'busy',
         note: `The /lfx-url workflow was still running after waiting; nothing was posted for #${issue}. Run sync again later.` };
@@ -425,8 +439,7 @@ async function runRecord({ plan, result, recordOne = recordProgram, ...deps }) {
     if (!id) continue;
     const rec = await recordOne({ ...deps, issue: a.issue, id });
     records.push(rec);
-    // The workflow stayed busy: the rest would only wait the same way.
-    if (rec.reason === 'busy') break;
+    if (STOPS_BATCH.has(rec.reason)) break;
   }
   return records;
 }
@@ -734,8 +747,7 @@ async function runSync(plan, { env, gh, board, sleep, waitTries, waitMs, idleTri
       ? (await updateCard({ issue, url: null, target: a.target, gh, board, sleep })).card
       : "left alone: the issue's LFX URL is not confirmed";
     results.push({ issue, id, record: rec, card });
-    // The workflow stayed busy: the rest would only wait the same way.
-    if (rec.reason === 'busy') break;
+    if (STOPS_BATCH.has(rec.reason)) break;
   }
   return results;
 }
