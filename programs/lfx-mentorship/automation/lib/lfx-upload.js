@@ -585,14 +585,19 @@ const ROSTER_STATES = {
   pending: 'asked to join',
 };
 
+// A mentor's status on a readable roster, by LF username or by email (an
+// email-only invitation); undefined when absent.
+function rosterStatus(roster, lfid, email) {
+  const key = [lfid, email && `email:${email}`].find((k) => k && Object.hasOwn(roster, k));
+  return key ? roster[key] : undefined;
+}
+
 function mentorState({ lfid, email, id, roster, ledger, allowLfid }) {
   if (!lfid || !lfidRe.test(lfid)) return 'invalid lfid';
   // Without the roster, nobody can be shown not to be on the program already.
   if (roster === null) return 'roster unreadable';
-  // On the roster by LF username, or by email (an email-only invitation).
-  const rosterKey = [lfid, email && `email:${email}`].find((k) => k && Object.hasOwn(roster, k));
-  if (rosterKey) {
-    const status = roster[rosterKey];
+  const status = rosterStatus(roster, lfid, email);
+  if (status !== undefined) {
     return Object.hasOwn(ROSTER_STATES, status) ? ROSTER_STATES[status] : `unknown roster status: ${status}`;
   }
   const lines = (ledger || []).filter((r) => sameId(r.id, id) && r.lfid === lfid);
