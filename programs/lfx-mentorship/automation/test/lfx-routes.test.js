@@ -120,8 +120,7 @@ test('pickRoster: LF username (lowercased) to status, for every mentor', () => {
   const resp = { data: [
     { username: 'JDoe', status: 'invited' },
     { username: 'sam', status: 'Approved' },
-    { username: null, status: 'invited' }, // an email-only invite: no LF account yet
-  ], meta: { total: 3 } };
+  ], meta: { total: 2 } };
   assert.deepEqual(routes.pickRoster(resp), { jdoe: 'invited', sam: 'approved' });
 });
 
@@ -221,4 +220,11 @@ test('pickRoster: rows are also keyed by email, including email-only invitations
   assert.deepEqual(routes.pickRoster(resp), {
     jdoe: 'approved', 'email:jane@example.org': 'approved', 'email:pending@example.org': 'invited',
   });
+});
+
+// A row that names nobody could be any mentor: the roster can't then show that
+// a mentor is absent, so it is unreadable (and that program gets no invites).
+test('pickRoster: a row with neither username nor email makes the roster unreadable', () => {
+  assert.equal(routes.pickRoster({ data: [{ status: 'invited' }], meta: { total: 1 } }), null);
+  assert.equal(routes.pickRoster({ data: [{ username: 'a', status: 'approved' }, null], meta: { total: 2 } }), null);
 });

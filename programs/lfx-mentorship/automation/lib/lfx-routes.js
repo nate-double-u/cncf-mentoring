@@ -152,7 +152,8 @@ function pickRoster(resp) {
   if (typeof total !== 'number' || total !== resp.data.length) return null;
   const roster = {};
   for (const row of resp.data) {
-    if (!row || (!row.username && !row.email)) continue;
+    // A row that names nobody could be any mentor: unreadable, not skipped.
+    if (!row || (!row.username && !row.email)) return null;
     if (typeof row.status !== 'string') return null;
     const status = row.status.toLowerCase();
     if (row.username) roster[String(row.username).toLowerCase()] = status;
