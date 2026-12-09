@@ -102,6 +102,20 @@ function createGhClient({ repo, projectId, fields, exec }) {
       return total;
     },
 
+    // The runs of a workflow created at or after since (an ISO time from GitHub),
+    // with how each ended. One page only: more runs than that is an error, as is
+    // any answer that can't be read, so a run is never silently missed.
+    async workflowRunsSince({ workflow, since }) {
+      if (typeof since !== 'string' || !since) throw new Error(`gh: no time to list ${workflow} runs from.`);
+      const query = `created=${encodeURIComponent(`>=${since}`)}&per_page=100`;
+      const out = await exec(['api', `repos/${repo}/actions/workflows/${workflow}/runs?${query}`]);
+      let page = null;
+      try { page = JSON.parse(out); } catch { /* unreadable: reported below */ }
+      const runs = page && Array.isArray(page.workflow_runs) ? page.workflow_runs : null;
+      if (!runs || page.total_count !== runs.length) throw new Error(`gh: could not read the ${workflow} runs since ${since}.`);
+      return runs.map((r) => ({ id: r.id, status: r.status, conclusion: r.conclusion, url: r.html_url }));
+    },
+
     // 'open' or 'closed', read live (the LFX uploader checks it before writing to LFX).
     async issueState({ number }) {
       return (await exec(['api', `repos/${repo}/issues/${number}`, '--jq', '.state'])).trim();
@@ -125,7 +139,7 @@ function createGhClient({ repo, projectId, fields, exec }) {
 
     async postComment({ number, body }) {
       const comment = JSON.parse(await exec(['api', `repos/${repo}/issues/${number}/comments`, '-f', `body=${body}`]));
-      return { id: comment.id };
+      return { id: comment.id, createdAt: comment.created_at };
     },
 
     async setTextField({ itemId, fieldId, text }) {

@@ -181,10 +181,10 @@ test('listComments: a comment without a user (a deleted account) is kept with us
   assert.deepEqual(await client(exec).listComments({ number: 12 }), [{ id: 3, user: null, body: 'orphan', created_at: 't3' }]);
 });
 
-test('postComment: posts the body as one argument and returns the comment id', async () => {
-  const exec = fakeExec([JSON.stringify({ id: 99, body: 'x' })]);
+test('postComment: posts the body as one argument and returns the comment id and GitHub\'s time for it', async () => {
+  const exec = fakeExec([JSON.stringify({ id: 99, body: 'x', created_at: '2026-12-10T12:00:00Z' })]);
   const body = '/lfx-url https://example.org/p; $(rm -rf /) `x`';
-  assert.deepEqual(await client(exec).postComment({ number: 12, body }), { id: 99 });
+  assert.deepEqual(await client(exec).postComment({ number: 12, body }), { id: 99, createdAt: '2026-12-10T12:00:00Z' });
   assert.deepEqual(exec.calls[0], ['api', 'repos/o/r/issues/12/comments', '-f', `body=${body}`]);
 });
 
@@ -201,6 +201,29 @@ test('activeWorkflowRuns: counts a workflow\'s queued and in-progress runs', asy
     ['api', 'repos/o/r/actions/workflows/lfx-proposal-approvals.yml/runs?status=queued&per_page=1', '--jq', '.total_count'],
     ['api', 'repos/o/r/actions/workflows/lfx-proposal-approvals.yml/runs?status=in_progress&per_page=1', '--jq', '.total_count'],
   ]);
+});
+
+// The runs a workflow started at or after a time (GitHub's clock), to check how
+// the runs an /lfx-url post triggered ended.
+test('workflowRunsSince: lists the runs created since a time, with how each ended', async () => {
+  const runs = [
+    { id: 1, status: 'completed', conclusion: 'success', html_url: 'https://github.com/o/r/actions/runs/1', extra: 'x' },
+    { id: 2, status: 'completed', conclusion: 'failure', html_url: 'https://github.com/o/r/actions/runs/2' },
+  ];
+  const exec = fakeExec([JSON.stringify({ total_count: 2, workflow_runs: runs })]);
+  assert.deepEqual(await client(exec).workflowRunsSince({ workflow: 'lfx-proposal-approvals.yml', since: '2026-12-10T12:00:00Z' }), [
+    { id: 1, status: 'completed', conclusion: 'success', url: 'https://github.com/o/r/actions/runs/1' },
+    { id: 2, status: 'completed', conclusion: 'failure', url: 'https://github.com/o/r/actions/runs/2' },
+  ]);
+  assert.deepEqual(exec.calls, [['api', 'repos/o/r/actions/workflows/lfx-proposal-approvals.yml/runs?created=%3E%3D2026-12-10T12%3A00%3A00Z&per_page=100']]);
+});
+
+// Every failure to read the runs must surface: a missed run would hide a failed rebuild.
+test('workflowRunsSince: no time, an unreadable answer, or more runs than one page is an error', async () => {
+  await assert.rejects(client(fakeExec()).workflowRunsSince({ workflow: 'w.yml', since: undefined }), /no time to list w\.yml runs from/);
+  await assert.rejects(client(fakeExec(['{}'])).workflowRunsSince({ workflow: 'w.yml', since: 'T' }), /could not read the w\.yml runs/);
+  const many = JSON.stringify({ total_count: 101, workflow_runs: [] });
+  await assert.rejects(client(fakeExec([many])).workflowRunsSince({ workflow: 'w.yml', since: 'T' }), /could not read the w\.yml runs/);
 });
 
 test('activeWorkflowRuns: a count that cannot be read is an error, never "idle"', async () => {
