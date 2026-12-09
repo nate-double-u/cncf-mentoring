@@ -228,10 +228,12 @@ const second = () => record({
 // Live issue state, read before anything is written to LFX.
 const allOpen = async () => 'open';
 const closedIssues = (...closed) => async (number) => (closed.includes(number) ? 'closed' : 'open');
+const allApproved = async () => true;
+const unapproved = (...nums) => async (number) => !nums.includes(number);
 
 function planInputs(overrides = {}) {
   const { record: _r, comments: _c, env: _e, ...shared } = assessInputs();
-  return { ...shared, env: DEV, exportData: exportOf(record(), second()), only: null, reader: fakeGh(), issueState: allOpen, ...overrides };
+  return { ...shared, env: DEV, exportData: exportOf(record(), second()), only: null, reader: fakeGh(), issueState: allOpen, issueApproved: allApproved, ...overrides };
 }
 
 test('planCreate: assesses every program, reading each issue\'s comments', async () => {
@@ -748,7 +750,7 @@ function invitePlanInputs(overrides = {}) {
   const recorded = (r) => ({ ...r, lfx_url: DEV_URL(ID_A) });
   return {
     exportData: exportOf(recorded(record({ mentors: [mentor('nate-double-u')] })), second()),
-    env: DEV, only: null, reader: fakeGh(), ledger: [], allowLfid: ['Nate-Double-U'], lfx: inviteLfx(), issueState: allOpen, ...overrides,
+    env: DEV, only: null, reader: fakeGh(), ledger: [], allowLfid: ['Nate-Double-U'], lfx: inviteLfx(), issueState: allOpen, issueApproved: allApproved, ...overrides,
   };
 }
 
@@ -1154,6 +1156,39 @@ test('planCreate and planInvite: a closed issue is skipped before any LFX call o
   const invite = await planInvite(invitePlanInputs({ issueState: closedIssues(12), lfx: ilfx }));
   assert.deepEqual(invite.assessments.map((a) => [a.issue, a.action]), [[12, 'closed'], [13, 'not-created']]);
   assert.deepEqual(ilfx.calls, []);
+});
+
+// A material edit removes CNCF Approved (lib/gates.js), but the export keeps
+// the program (applyStickyExport), so the live label is read before LFX is touched.
+// LOCKED: regression for lapsed approvals reaching LFX (a material edit removed CNCF Approved but the export kept the program; PR 260 review, 2026-12-10).
+test('planCreate and planInvite: an issue without CNCF Approved is skipped before any LFX call or comment read', async () => {
+  const lfx = fakeLfx();
+  const gh = fakeGh();
+  const create = await planCreate(planInputs({ issueApproved: unapproved(12), lfx, reader: gh }));
+  assert.deepEqual(create.assessments.map((a) => [a.issue, a.action]), [[12, 'unapproved'], [13, 'create']]);
+  assert.deepEqual(gh.calls, [['listComments', 13]]);
+  const ilfx = inviteLfx();
+  const invite = await planInvite(invitePlanInputs({ issueApproved: unapproved(12), lfx: ilfx }));
+  assert.deepEqual(invite.assessments.map((a) => [a.issue, a.action]), [[12, 'unapproved'], [13, 'not-created']]);
+  assert.deepEqual(ilfx.calls, []);
+});
+
+test('planCreate and planInvite: the approval reader is required', async () => {
+  await assert.rejects(planCreate(planInputs({ issueApproved: undefined })), /approval reader/);
+  await assert.rejects(planInvite(invitePlanInputs({ issueApproved: undefined })), /approval reader/);
+});
+
+test('renderCreatePlan and renderInvitePlan: an issue without CNCF Approved is listed as skipped and counted', () => {
+  const create = renderCreatePlan({ problems: [], assessments: [{ issue: 12, action: 'unapproved', problems: [] }] }, { env: DEV, apply: false }).split('\n');
+  assert.deepEqual(create.slice(1, 3), [
+    '  #12 unapproved  the issue is not CNCF Approved on GitHub; not sent to LFX',
+    '0 to create, 0 already created, 0 blocked, 0 name taken, 1 not approved on GitHub; 0 needs a logo.',
+  ]);
+  const invite = renderInvitePlan({ problems: [], assessments: [{ issue: 12, action: 'unapproved' }] }, { env: DEV, apply: false }).split('\n');
+  assert.deepEqual(invite.slice(1, 3), [
+    '  #12 not approved on GitHub: the issue is not CNCF Approved; nobody is invited',
+    '0 to invite in 0 approved programs; 0 not approved yet, 0 not created, 0 unknown on LFX, 1 not approved on GitHub.',
+  ]);
 });
 
 test('planCreate and planInvite: the issue-state reader is required', async () => {

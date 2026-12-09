@@ -27,6 +27,7 @@ const { termPaths } = require('../lib/term-paths');
 const { parseOverrides } = require('../lib/artwork');
 const { TOGGLE_COPY, LFC102_REQUIRED } = require('../lib/prerequisites');
 const { openRunManifest } = require('../lib/run-manifest');
+const { CNCF_APPROVED } = require('../lib/gates');
 const upload = require('../lib/lfx-upload');
 
 const AUTOMATION_DIR = path.join(__dirname, '..');
@@ -102,6 +103,8 @@ async function main(argv) {
   // the export but must never reach LFX.
   const issueReader = createGhClient({ repo: env.repo, projectId: null, fields: null, exec: ghExec });
   const issueState = (number) => issueReader.issueState({ number });
+  // So is its CNCF Approved label: a material edit removes it, the export doesn't.
+  const issueApproved = async (number) => (await issueReader.issueLabels({ number })).includes(CNCF_APPROVED);
 
   // GitHub: the proposal repository, its board, and who gh runs as.
   let gh = null;
@@ -124,7 +127,7 @@ async function main(argv) {
   const lfx = createLfxClient({ env, getToken, fetch });
   // Comments (the /lfx-url records) are read through the read-only client too,
   // with or without --no-github; only GitHub writes depend on gh.
-  const common = { exportData, env, only: opts.only, gh, reader: issueReader, lfx, issueState };
+  const common = { exportData, env, only: opts.only, gh, reader: issueReader, lfx, issueState, issueApproved };
   // LFX's own word that the token is --as's (GET /me), once the plan's checks
   // pass and before any plan is shown or anything is written.
   const accountConfirmed = async (plan) => {
