@@ -444,7 +444,8 @@ function renderRecordResult(records) {
 
 // What `invite` would do for one program. Reads only. Mentors are invited only
 // once LFX itself reports the program approved; the board is never consulted.
-async function assessInvite({ record, comments, ledger, allowLfid, lfx, env }) {
+// resolveSpelling false skips the LF username lookup (sync only places cards).
+async function assessInvite({ record, comments, ledger, allowLfid, lfx, env, resolveSpelling = true }) {
   const issue = record.issue_number;
   const known = knownProgramId({ record, comments, ledger, env });
   if (!known) return { issue, action: 'not-created' };
@@ -460,7 +461,7 @@ async function assessInvite({ record, comments, ledger, allowLfid, lfx, env }) {
     const lfid = typed.toLowerCase();
     const email = String(m.email || '').trim().toLowerCase();
     const mentor = { name: m.name, email: m.email, lfid, state: mentorState({ lfid, email, id, roster, ledger, allowLfid }) };
-    if (mentor.state === 'invite') Object.assign(mentor, await inviteSpelling({ lfx, id, typed, lfid }));
+    if (resolveSpelling && mentor.state === 'invite') Object.assign(mentor, await inviteSpelling({ lfx, id, typed, lfid }));
     mentors.push(mentor);
   }
   const assessment = { issue, action: 'invite', id, mentors };
@@ -669,9 +670,10 @@ function renderInviteResult({ stopped, outcomes }) {
 const ON_PROGRAM = new Set(['member', 'invited']);
 
 // Where `sync` would put one program's card, from live LFX state. Reads only.
-// Builds on assessInvite with no allow-list, so every mentor counts.
+// Builds on assessInvite with no allow-list, so every mentor counts, and no
+// username lookups, since sync invites nobody.
 async function assessSync({ record, comments, ledger, lfx, env }) {
-  const a = await assessInvite({ record, comments, ledger, allowLfid: null, lfx, env });
+  const a = await assessInvite({ record, comments, ledger, allowLfid: null, lfx, env, resolveSpelling: false });
   const recordedUrl = parseRecordedLfxUrl(comments || []);
   if (a.action === 'not-created' || a.action === 'foreign-url') return a;
   let target = null;

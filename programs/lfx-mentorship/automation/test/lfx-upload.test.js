@@ -941,6 +941,18 @@ test('assessSync: the target column follows LFX status and the mentors', async (
   assert.deepEqual(none, { issue: 12, action: 'unknown-on-lfx', id: ID_A, recordedUrl: '', target: null });
 });
 
+// sync only places cards, so it never asks LFX how a mentor's username is spelled.
+test('assessSync: makes no LF username lookups', async () => {
+  const lfx = inviteLfx({ roster: { ada: 'approved' } });
+  const a = await assessSync(inviteInputs({
+    record: record({ lfx_url: `https://mentorship.linuxfoundation.org/programs/${ID_A}`, mentors: [mentor('ada'), mentor('Bob')] }),
+    lfx,
+  }));
+  assert.equal(a.target, 'LFX Approved');
+  assert.deepEqual(a.mentors.map((x) => x.state), ['member', 'invite']);
+  assert.deepEqual(lfx.calls, [['getProgram', ID_A], ['roster', ID_A]]);
+});
+
 test('planSync: assesses every program, reading comments; no allow-list needed', async () => {
   const gh = fakeGh({ 12: [devRecord(ID_A)] });
   const plan = await planSync({ ...invitePlanInputs({ reader: gh }), allowLfid: undefined });
