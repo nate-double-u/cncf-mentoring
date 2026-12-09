@@ -357,7 +357,17 @@ node bin/lfx-upload.js create ../2027/01-Mar-May/lfx-export.json --env prod --as
   (`.runs/lfx-upload-<env>-<year>-t<N>.jsonl`, gitignored) notes each create
   and invite before it is sent, so an interrupted run is reported rather than
   repeated; an invite whose outcome is unknown is never retried, so no mentor
-  is emailed twice.
+  is emailed twice. The program's LFX roster is read again right before each
+  invite, and a mentor already on it is not invited.
+- **Only open, CNCF Approved proposals.** The export keeps a program after its
+  issue is closed or loses `CNCF Approved` (a material edit removes it), so
+  `create` and `invite` read each issue live, at planning and again right
+  before its writes, and skip any that is closed or not CNCF Approved. `sync`
+  skips closed issues.
+- **One `--apply` run at a time** per environment and term. A run takes the
+  lock `.runs/lfx-upload-<env>-<year>-t<N>.lock` and removes it when it ends;
+  a second run is refused while it exists. If a run was killed and left it
+  behind, delete the file and run again.
 - **Problems skip a program, never guess.** An unknown LFX project, missing
   term dates, a name over the LFX limit and the like are listed, and the rest
   proceed; the command exits non-zero if anything was skipped. A missing logo
@@ -375,8 +385,13 @@ node bin/lfx-upload.js create ../2027/01-Mar-May/lfx-export.json --env prod --as
   login must be a global approver, as for `/lfx-url`.
 - **One `/lfx-url` at a time.** Each command's workflow run rebuilds the
   term's URLs PR, so the uploader posts the next command only once no
-  approvals run is queued or running. If the workflow stays busy for about ten
-  minutes, it stops and says so; run `sync` again later.
+  approvals run is queued or running, and only if the issue still has no
+  record. It moves the card only once the workflow is idle again and every run
+  since its comment succeeded. It stops the batch and says so when the
+  workflow stays busy for about ten minutes (run `sync` again later), when the
+  bot never records the URL, or when one of those runs failed (check the run,
+  then post `/lfx-url` on that issue again). A record already on an issue
+  before the run is not re-checked.
 
 ---
 
