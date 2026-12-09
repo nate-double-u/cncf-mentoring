@@ -844,8 +844,10 @@ test('renderInvitePlan: an aborted plan prints only its problems', () => {
 });
 
 // ── runInvite: invite --apply ──
-function invitingLfx(events, errors = {}) {
+// By default the live roster is readable and lists nobody.
+function invitingLfx(events, errors = {}, roster = () => ({})) {
   return {
+    async roster(id) { events.push(['roster', id]); return roster(id); },
     async invite(id, lfid) {
       events.push(['invite', id, lfid]);
       if (errors[lfid]) throw errors[lfid];
@@ -856,10 +858,10 @@ function invitingLfx(events, errors = {}) {
 const approved = (mentors, overrides = {}) => ({ issue: 12, action: 'invite', id: ID_A, mentors, ...overrides });
 const m = (lfid, state = 'invite') => ({ name: lfid, email: `${lfid}@example.org`, lfid, state, ...(state === 'invite' ? { inviteLfid: lfid } : {}) });
 
-function inviteRunDeps(events, { errors = {}, status = 'Posted to LFX', ...overrides } = {}) {
+function inviteRunDeps(events, { errors = {}, status = 'Posted to LFX', roster, ...overrides } = {}) {
   const gh = recordGh({ status });
   const ledger = loggingLedger(events);
-  const deps = { lfx: invitingLfx(events, errors), ledger, gh, board: BOARD, sleep: noSleep, now: NOW, ...stillOpen, ...overrides };
+  const deps = { lfx: invitingLfx(events, errors, roster), ledger, gh, board: BOARD, sleep: noSleep, now: NOW, ...stillOpen, ...overrides };
   return { deps, gh, ledger };
 }
 
@@ -872,7 +874,7 @@ test('runInvite: card to LFX Approved, an intent line and the invite per mentor,
     issue: 12, id: ID_A, invites: [{ lfid: 'ada', result: 'invited' }],
     complete: true, card: 'moved to Mentors added',
   }] });
-  assert.deepEqual(events, [['ledger', 'invite-intent'], ['invite', ID_A, 'ada'], ['ledger', 'invited']]);
+  assert.deepEqual(events, [['roster', ID_A], ['ledger', 'invite-intent'], ['invite', ID_A, 'ada'], ['ledger', 'invited']]);
   assert.deepEqual(ledger.lines.map((r) => [r.type, r.issue, r.id, r.lfid]), [
     ['invite-intent', 12, ID_A, 'ada'], ['invited', 12, ID_A, 'ada'],
   ]);
@@ -881,6 +883,30 @@ test('runInvite: card to LFX Approved, an intent line and the invite per mentor,
 });
 
 const httpError = (status) => new LfxHttpError({ method: 'POST', path: '/members', status, body: 'nope' });
+
+// The plan's roster can be minutes old: another run, or someone on the LFX site,
+// may have invited the mentor since, and inviting again re-sends the email. So
+// the roster is read again right before each invite.
+// LOCKED: regression for re-sending invitation emails (a mentor invited after the plan read the roster was invited again; PR 260 review, 2026-12-10).
+test('runInvite: reads the roster again right before each invite; a mentor now on it is not invited', async () => {
+  const events = [];
+  const { deps, ledger } = inviteRunDeps(events, { roster: () => ({ 'email:bob@example.org': 'invited' }) });
+  const result = await runInvite({ problems: [], assessments: [approved([m('ada'), m('bob')])] }, deps);
+  assert.deepEqual(events.filter((e) => e[0] !== 'ledger'), [['roster', ID_A], ['invite', ID_A, 'ada'], ['roster', ID_A]]);
+  assert.deepEqual(result.outcomes[0].invites, [
+    { lfid: 'ada', result: 'invited' },
+    { lfid: 'bob', result: 'not invited: already on the LFX roster (invited)' },
+  ]);
+  assert.deepEqual(ledger.lines.map((r) => [r.type, r.lfid]), [['invite-intent', 'ada'], ['invited', 'ada']]);
+  assert.equal(result.outcomes[0].complete, false);
+  // A roster that can no longer be read proves nothing: no invite.
+  const unread = [];
+  const { deps: d2, ledger: l2 } = inviteRunDeps(unread, { roster: () => null });
+  const r2 = await runInvite({ problems: [], assessments: [approved([m('ada')])] }, d2);
+  assert.deepEqual(r2.outcomes[0].invites, [{ lfid: 'ada', result: 'not invited: the LFX roster could not be read' }]);
+  assert.deepEqual(unread.filter((e) => e[0] === 'invite'), []);
+  assert.deepEqual(l2.lines, []);
+});
 
 test('runInvite: a username LFX rejects is reported and the run goes on; the card waits at LFX Approved', async () => {
   const events = [];

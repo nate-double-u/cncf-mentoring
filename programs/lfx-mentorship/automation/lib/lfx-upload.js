@@ -734,6 +734,18 @@ async function runInvite(plan, { lfx, ledger, gh, board, sleep, now, issueState,
     const invites = [];
     for (const mentor of a.mentors.filter((x) => x.state === 'invite')) {
       const { lfid } = mentor;
+      // The plan's roster can be minutes old, and inviting a mentor already on
+      // it re-sends the email: read it again right before each invite.
+      const live = await lfx.roster(id);
+      if (live === null) {
+        invites.push({ lfid, result: 'not invited: the LFX roster could not be read' });
+        continue;
+      }
+      const onRoster = rosterStatus(live, lfid, String(mentor.email || '').trim().toLowerCase());
+      if (onRoster !== undefined) {
+        invites.push({ lfid, result: `not invited: already on the LFX roster (${onRoster})` });
+        continue;
+      }
       ledger.append({ type: 'invite-intent', issue, id, lfid, at: now() });
       try {
         await lfx.invite(id, mentor.inviteLfid);
