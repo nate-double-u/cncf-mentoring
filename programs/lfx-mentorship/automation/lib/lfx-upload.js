@@ -361,7 +361,13 @@ const APPROVALS_WORKFLOW = 'lfx-proposal-approvals.yml';
 // workflow stayed busy, so the rest would only wait the same way.
 // unconfirmed: a posted command never produced its bot record, so something is
 // wrong with the workflow or the command; posting more would repeat it.
-const STOPS_BATCH = new Set(['busy', 'unconfirmed']);
+// workflow-failed: a run since this post did not succeed, so the term's URLs PR
+// may lack the URL; a person should look before more are posted.
+const STOPS_BATCH = new Set(['busy', 'unconfirmed', 'workflow-failed']);
+
+// How an approvals run may end without anything going wrong: a comment on an
+// issue that isn't a proposal skips the job.
+const RUN_OK = new Set(['success', 'skipped']);
 
 async function waitForIdleWorkflow({ gh, sleep, idleTries, idleMs }) {
   for (let i = 0; i < idleTries; i++) {
@@ -407,6 +413,7 @@ async function recordProgram({ issue, id, env, gh, board, sleep, waitTries = 10,
   const onIssue = await readRecord({ issue, id, env, gh });
   if (onIssue.state === 'conflict') return conflictResult({ issue, id, url, recordedUrl: onIssue.url });
   let recorded = 'already';
+  let posted = null;
   if (onIssue.state === 'none') {
     if (!(await waitForIdleWorkflow({ gh, sleep, idleTries, idleMs }))) {
       return { issue, id, url, recorded: 'no', reason: 'busy',
@@ -416,7 +423,7 @@ async function recordProgram({ issue, id, env, gh, board, sleep, waitTries = 10,
     const now = await readRecord({ issue, id, env, gh });
     if (now.state === 'conflict') return conflictResult({ issue, id, url, recordedUrl: now.url });
     if (now.state === 'none') {
-      await gh.postComment({ number: issue, body: `/lfx-url ${url}` });
+      posted = await gh.postComment({ number: issue, body: `/lfx-url ${url}` });
       if (!(await waitForRecord({ issue, id, env, gh, sleep, waitTries, waitMs }))) {
         return { issue, id, url, recorded: 'posted, no bot record yet', reason: 'unconfirmed',
           note: `Check #${issue}: the /lfx-url workflow may have rejected the command or still be running.` };
@@ -429,6 +436,16 @@ async function recordProgram({ issue, id, env, gh, board, sleep, waitTries = 10,
   if (!(await waitForIdleWorkflow({ gh, sleep, idleTries, idleMs }))) {
     return { issue, id, url, recorded, reason: 'busy', card: 'left alone: the /lfx-url workflow is still running', field: 'not set',
       note: `The /lfx-url workflow was still running after the record for #${issue} appeared; the card was not moved. Run sync again later.` };
+  }
+  // The record lands before the workflow rebuilds the URLs PR: every run since
+  // this post must have ended well. A record made before this run is not checked.
+  if (posted) {
+    const failed = (await gh.workflowRunsSince({ workflow: APPROVALS_WORKFLOW, since: posted.createdAt }))
+      .filter((r) => !RUN_OK.has(r.conclusion));
+    if (failed.length) {
+      return { issue, id, url, recorded, reason: 'workflow-failed', card: 'left alone: an /lfx-url workflow run did not succeed', field: 'not set',
+        note: `An approvals run since the /lfx-url post on #${issue} did not succeed (${failed.map((r) => r.url).join(', ')}); check it, then post /lfx-url ${url} on #${issue} again.` };
+    }
   }
   const card = await updateCard({ issue, url, target: POSTED, gh, board, sleep });
   return { issue, id, url, recorded, ...card };

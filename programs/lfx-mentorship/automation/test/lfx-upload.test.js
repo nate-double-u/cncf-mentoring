@@ -490,7 +490,10 @@ const URL_A = `https://mentorship.linuxfoundation.org/programs/${ID_A}`;
 // listComments call returns, in order (the last one repeats).
 // `active` is what each activeWorkflowRuns call returns, in order (the last
 // repeats); idle by default.
-function recordGh({ comments = [[]], status = 'Exported', statusError = null, active = [0] } = {}) {
+const POSTED_AT = '2026-12-10T12:00:00Z';
+const run = (conclusion, n = 1) => ({ id: n, status: 'completed', conclusion, url: `https://github.com/o/r/actions/runs/${n}` });
+
+function recordGh({ comments = [[]], status = 'Exported', statusError = null, active = [0], runs = [] } = {}) {
   const calls = [];
   let reads = 0;
   let checks = 0;
@@ -504,7 +507,8 @@ function recordGh({ comments = [[]], status = 'Exported', statusError = null, ac
       calls.push(['listComments', number]);
       return comments[Math.min(reads++, comments.length - 1)];
     },
-    async postComment({ number, body }) { calls.push(['postComment', number, body]); return { id: 1 }; },
+    async postComment({ number, body }) { calls.push(['postComment', number, body]); return { id: 1, createdAt: POSTED_AT }; },
+    async workflowRunsSince({ workflow, since }) { calls.push(['workflowRunsSince', workflow, since]); return runs; },
     async getIssue({ number }) { calls.push(['getIssue', number]); return { number, id: 100 + number, nodeId: `I_${number}` }; },
     async addToBoard({ contentId }) { calls.push(['addToBoard', contentId]); return { itemId: `PVTI_${contentId}` }; },
     async readStatus({ itemId }) {
@@ -553,6 +557,7 @@ test('recordProgram: posts /lfx-url, waits for the bot record, then the card and
     ['listComments', 12],
     ['listComments', 12],
     ['activeWorkflowRuns', 'lfx-proposal-approvals.yml'],
+    ['workflowRunsSince', 'lfx-proposal-approvals.yml', POSTED_AT],
     ['getIssue', 12],
     ['addToBoard', 'I_12'],
     ['readStatus', 'PVTI_I_12'],
@@ -1375,13 +1380,38 @@ test('recordProgram: the card moves only once the workflow is idle again after t
   assert.deepEqual([r.recorded, r.reason, r.card], ['posted', undefined, 'moved to Posted to LFX']);
   const names = gh.calls.map((c) => c[0]);
   assert.deepEqual(names.slice(names.indexOf('postComment')), ['postComment', 'listComments', 'activeWorkflowRuns', 'activeWorkflowRuns',
-    'getIssue', 'addToBoard', 'readStatus', 'setFields', 'setTextField']);
+    'workflowRunsSince', 'getIssue', 'addToBoard', 'readStatus', 'setFields', 'setTextField']);
   const busy = recordGh({ comments: [[], [], [botRecord(ID_A)]], active: [0, 1] });
   const b = await recordProgram(recordInputs({ gh: busy, idleTries: 2 }));
   assert.deepEqual(b, { issue: 12, id: ID_A, url: URL_A, recorded: 'posted', reason: 'busy',
     card: 'left alone: the /lfx-url workflow is still running', field: 'not set',
     note: 'The /lfx-url workflow was still running after the record for #12 appeared; the card was not moved. Run sync again later.' });
   assert.equal(busy.calls.filter((c) => c[0] === 'getIssue').length, 0);
+});
+
+// The bot's record lands before the workflow rebuilds the term's URLs PR, so a
+// record alone doesn't show the URL reached that PR. Once the workflow is idle,
+// every run since this post must have succeeded (or skipped, for comments on
+// other issues); otherwise the card stays and the batch stops.
+test('recordProgram: an approvals run since the post that did not succeed leaves the card and stops the batch', async () => {
+  const failed = recordGh({ comments: [[], [], [botRecord(ID_A)]], runs: [run('success', 1), run('skipped', 2), run('failure', 3)] });
+  const r = await recordProgram(recordInputs({ gh: failed }));
+  assert.deepEqual(r, { issue: 12, id: ID_A, url: URL_A, recorded: 'posted', reason: 'workflow-failed',
+    card: 'left alone: an /lfx-url workflow run did not succeed', field: 'not set',
+    note: `An approvals run since the /lfx-url post on #12 did not succeed (https://github.com/o/r/actions/runs/3); check it, then post /lfx-url ${URL_A} on #12 again.` });
+  assert.deepEqual(failed.calls.find((c) => c[0] === 'workflowRunsSince'), ['workflowRunsSince', 'lfx-proposal-approvals.yml', POSTED_AT]);
+  assert.equal(failed.calls.filter((c) => c[0] === 'getIssue').length, 0);
+  const fine = recordGh({ comments: [[], [], [botRecord(ID_A)]], runs: [run('success', 1), run('skipped', 2)] });
+  assert.equal((await recordProgram(recordInputs({ gh: fine }))).card, 'moved to Posted to LFX');
+  // A record this run did not post has no runs of its own to check (a documented limit).
+  const already = recordGh({ comments: [[botRecord(ID_A)]], runs: [run('failure')] });
+  assert.equal((await recordProgram(recordInputs({ gh: already }))).card, 'moved to Posted to LFX');
+  assert.equal(already.calls.filter((c) => c[0] === 'workflowRunsSince').length, 0);
+  const sync = recordGh({ comments: [[], [], [botRecord(ID_A)]], runs: [run('cancelled')] });
+  const result = await runSync({ problems: [], assessments: [syncItem(), syncItem({ issue: 13, id: ID_B })] },
+    { env: PROD_SITE, gh: sync, board: BOARD, sleep: noSleep });
+  assert.deepEqual(result.map((x) => [x.issue, x.record.reason, x.card]), [[12, 'workflow-failed', 'left alone: an /lfx-url workflow run did not succeed']]);
+  assert.deepEqual(statuses(sync), []);
 });
 
 // LOCKED: regression for runaway /lfx-url posts (a command the workflow never confirmed did not stop the batch; PR 260 review, 2026-12-10).
